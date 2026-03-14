@@ -1,0 +1,172 @@
+sast_yaml_rules/ml/features.py line-by-line (русский, подробно)
+
+CODE SNIPPET (full file):
+```python
+from __future__ import annotations
+
+from typing import Any, Dict, List
+import re
+
+
+def extract_features(finding: Dict[str, Any]) -> List[float]:
+	"""Extract feature vector from a finding.
+	
+	Features:
+	- severity (0=LOW, 0.5=MEDIUM, 1=HIGH)
+	- language (0=python, 1=javascript, 2=java, 3=go)
+	- match_type (0=signature, 0.5=heuristic, 1=taint)
+	- code_length (normalized)
+	- has_dangerous_keywords (boolean)
+	- confidence score
+	"""
+	sev = finding.get("severity", "LOW")
+	sev_map = {"LOW": 0.0, "MEDIUM": 0.5, "HIGH": 1.0}
+	
+	lang = finding.get("language", "python")
+	lang_map = {"python": 0.0, "javascript": 1.0, "java": 2.0, "go": 3.0}
+	
+	mt = finding.get("match_type", "heuristic")
+	mt_map = {"signature": 0.0, "heuristic": 0.5, "taint": 1.0}
+	
+	code_snippet = finding.get("code_snippet", "")
+	code_length = min(1.0, len(code_snippet) / 500.0)  # Normalize to [0, 1]
+	
+	# Dangerous keywords
+	dangerous_keywords = [
+		"eval", "exec", "pickle", "shell", "system",
+		"sql", "query", "execute", "subprocess", "open"
+	]
+	has_dangerous = any(kw in code_snippet.lower() for kw in dangerous_keywords)
+	
+	# Confidence score
+	confidence = finding.get("final_confidence", 0.5)
+	
+	return [
+		sev_map.get(sev, 0.0),
+		lang_map.get(lang, 0.0),
+		mt_map.get(mt, 0.0),
+		code_length,
+		1.0 if has_dangerous else 0.0,
+		confidence
+	]
+
+
+def extract_text_features(code: str) -> Dict[str, int]:
+	"""Extract text-based features from code snippet."""
+	features = {
+		"length": len(code),
+		"has_special_chars": len(re.findall(r'[^\w\s]', code)),
+		"has_quotes": code.count('"') + code.count("'"),
+		"has_brackets": code.count('(') + code.count('['),
+		"has_operators": len(re.findall(r'[+\-*/%&=]', code)),
+	}
+	return features
+
+
+def get_label_from_finding(finding: Dict[str, Any]) -> int:
+	"""Determine if a finding is a true positive (1) or false positive (0).
+	
+	This is a heuristic. In production, labels would come from human annotation.
+	"""
+	severity = finding.get("severity", "LOW")
+	match_type = finding.get("match_type", "")
+	
+	# High confidence rules
+	if severity == "HIGH" and match_type in ["taint", "signature"]:
+		return 1
+	
+	# Medium confidence
+	if severity == "MEDIUM" and match_type in ["signature", "heuristic"]:
+		return 1
+	
+	# Low confidence defaults to false positive
+	if severity == "LOW":
+		return 0
+	
+	return 1
+```
+
+POSTROCHNOE OB"YASNENIE:
+L1: Включает отложенные аннотации типов, чтобы типы в подсказках не вычислялись при импорте; снижает риск циклических импортов.
+L2: Пустая строка, визуальный разделитель между future-импортом и остальными импортами.
+L3: Импортирует Any/Dict/List для типовых аннотаций функций и структур данных.
+L4: Импортирует re для регулярных выражений, используемых при подсчёте признаков текста.
+L5: Пустая строка для отделения импортов от функций.
+L6: Пустая строка перед объявлением первой функции.
+L7: Объявляет extract_features: извлекает числовой вектор признаков из finding для ML.
+L8: Докстринг описывает назначение функции и общий смысл.
+L9: Пустая строка внутри докстринга для форматирования.
+L10: Перечисление признаков: severity кодируется числами.
+L11: Признак языка: кодирование python/javascript/java/go.
+L12: Признак match_type: signature/heuristic/taint кодируется числами.
+L13: Признак длины кода (нормализованная).
+L14: Признак наличия опасных ключевых слов.
+L15: Признак confidence score.
+L16: Закрывает докстринг.
+L17: Извлекает severity из finding, default LOW.
+L18: Создаёт словарь mapping для severity в числовое значение.
+L19: Пустая строка для читабельности.
+L20: Извлекает language из finding, default python.
+L21: Создаёт словарь mapping языка в число.
+L22: Пустая строка.
+L23: Извлекает match_type из finding, default heuristic.
+L24: Создаёт словарь mapping match_type в число.
+L25: Пустая строка.
+L26: Берёт code_snippet из finding.
+L27: Нормализует длину кода: делит длину на 500 и ограничивает максимум 1.0.
+L28: Пустая строка.
+L29: Комментарий: блок опасных ключевых слов.
+L30: Определяет список ключевых слов, ассоциируемых с риском.
+L31: Строка списка с первыми ключевыми словами.
+L32: Строка списка с оставшимися ключевыми словами.
+L33: Закрывает список.
+L34: Вычисляет has_dangerous: есть ли любое ключевое слово в нижнем регистре code_snippet.
+L35: Пустая строка.
+L36: Комментарий: confidence score.
+L37: Берёт final_confidence, default 0.5.
+L38: Пустая строка.
+L39: Возвращает список числовых признаков.
+L40: Признак severity по карте.
+L41: Признак языка по карте.
+L42: Признак match_type по карте.
+L43: Признак нормализованной длины кода.
+L44: Признак опасных слов (1.0 если есть, иначе 0.0).
+L45: Признак confidence.
+L46: Закрывает список.
+L47: Конец extract_features.
+L48: Пустая строка между функциями.
+L49: Пустая строка перед следующей функцией.
+L50: Объявляет extract_text_features: возвращает словарь признаков текста для фрагмента кода.
+L51: Докстринг описывает функцию.
+L52: Создаёт словарь features с несколькими показателями.
+L53: "length": длина строки кода.
+L54: "has_special_chars": количество спецсимволов (не буквы/цифры/пробелы) через regex.
+L55: "has_quotes": количество кавычек (" и ').
+L56: "has_brackets": количество скобок ( и [.
+L57: "has_operators": количество операторов + - * / % & = через regex.
+L58: Закрывает словарь features.
+L59: Возвращает словарь features.
+L60: Конец extract_text_features.
+L61: Пустая строка.
+L62: Пустая строка перед следующей функцией.
+L63: Объявляет get_label_from_finding: эвристически определяет метку (1/0) истинности finding.
+L64: Докстринг: описывает, что возвращает 1 для true positive и 0 для false positive.
+L65: Пустая строка в докстринге.
+L66: Докстринг: в проде метки должны давать люди, здесь эвристика.
+L67: Закрывает докстринг.
+L68: Извлекает severity из finding, default LOW.
+L69: Извлекает match_type из finding, default пустая строка.
+L70: Пустая строка.
+L71: Комментарий: правила высокой уверенности.
+L72: Если severity HIGH и match_type в taint/signature, вернуть 1.
+L73: Возвращает 1 (true positive).
+L74: Пустая строка.
+L75: Комментарий: средняя уверенность.
+L76: Если severity MEDIUM и match_type signature/heuristic, вернуть 1.
+L77: Возвращает 1.
+L78: Пустая строка.
+L79: Комментарий: низкая уверенность по умолчанию false positive.
+L80: Если severity LOW, вернуть 0.
+L81: Возвращает 0.
+L82: Пустая строка.
+L83: Возвращает 1 по умолчанию для оставшихся случаев.

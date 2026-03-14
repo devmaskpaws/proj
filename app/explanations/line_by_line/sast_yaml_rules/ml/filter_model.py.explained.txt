@@ -1,0 +1,104 @@
+sast_yaml_rules/ml/filter_model.py line-by-line (русский, подробно)
+
+CODE SNIPPET (full file):
+```python
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+	from sklearn.ensemble import RandomForestClassifier  # type: ignore
+	from sklearn.model_selection import train_test_split  # type: ignore
+	from sklearn.metrics import classification_report  # type: ignore
+	_SKLEARN_OK = True
+except Exception:
+	_SKLEARN_OK = False
+
+
+@dataclass
+class ModelWrapper:
+	model: Any | None
+
+
+def _featurize(finding: Dict[str, Any]) -> List[float]:
+	sev = finding.get("severity", "LOW")
+	sev_map = {"LOW": 0.0, "MEDIUM": 0.5, "HIGH": 1.0}
+	lang = finding.get("language", "")
+	lang_map = {"python": 0.0, "javascript": 1.0}
+	mt = finding.get("match_type", "heuristic")
+	mt_map = {"signature": 0.0, "heuristic": 0.5, "taint": 1.0}
+	length = float(len(finding.get("code_snippet", "")))
+	return [sev_map.get(sev, 0.0), lang_map.get(lang, 0.0), mt_map.get(mt, 0.0), length]
+
+
+def train_model(synthetic_findings: List[Tuple[Dict[str, Any], int]]) -> ModelWrapper:
+	if not _SKLEARN_OK:
+		return ModelWrapper(model=None)
+	x = [_featurize(f) for f, _ in synthetic_findings]
+	y = [label for _, label in synthetic_findings]
+	clf = RandomForestClassifier(n_estimators=64, random_state=42)
+	clf.fit(x, y)
+	return ModelWrapper(model=clf)
+
+
+def predict_proba(wrapper: ModelWrapper, finding: Dict[str, Any]) -> Optional[float]:
+	if not _SKLEARN_OK or wrapper.model is None:
+		return None
+	x = [_featurize(finding)]
+	proba = wrapper.model.predict_proba(x)
+	if proba.shape[1] == 2:
+		return float(proba[0][1])
+	return float(proba[0].max())
+```
+
+POSTROCHNOE OB"YASNENIE:
+L1: Включает отложенные аннотации типов, чтобы типовые подсказки не вычислялись при импорте модуля; это снижает риск циклических импортов.
+L2: Пустая строка, отделяет future-импорт от остальных.
+L3: Импортирует json; в этом файле напрямую не используется, возможно оставлен под будущие расширения/совместимость.
+L4: Импортирует os; также не используется здесь напрямую, вероятно задел для будущего.
+L5: Импортирует dataclass для удобного определения контейнера модели.
+L6: Импортирует типы Any/Dict/List/Optional/ Tuple для аннотаций функций и данных.
+L7: Пустая строка, визуальный разделитель.
+L8: Начинает try-блок для условного импорта scikit-learn.
+L9: Импортирует RandomForestClassifier; комментарий type: ignore подавляет проверки типов, если sklearn не установлен.
+L10: Импортирует train_test_split; также под type: ignore (в данном файле не используется, возможно для будущей тренировки).
+L11: Импортирует classification_report; тоже не используется напрямую.
+L12: Если импорт успешен, устанавливает флаг _SKLEARN_OK=True.
+L13: except ловит любые ошибки импорта (отсутствие sklearn, проблемы окружения).
+L14: Если импорт не удался, _SKLEARN_OK=False.
+L15: Пустая строка.
+L16: Пустая строка перед dataclass.
+L17: Объявляет dataclass ModelWrapper — контейнер для модели.
+L18: Поле model хранит объект модели или None; тип Any|None допускает разные типы.
+L19: Пустая строка.
+L20: Пустая строка перед функцией.
+L21: Определяет _featurize: превращает finding в числовой вектор признаков.
+L22: Извлекает severity из finding, default LOW.
+L23: Определяет карту severity->число.
+L24: Извлекает language, default пустая строка.
+L25: Карта языка (python/javascript) в числа; остальные языки будут 0.0 по умолчанию.
+L26: Извлекает match_type, default heuristic.
+L27: Карта match_type в числа (signature/heuristic/taint).
+L28: Считает длину code_snippet и приводит к float.
+L29: Возвращает список признаков: severity, language, match_type, length.
+L30: Закрывает _featurize.
+L31: Пустая строка.
+L32: Пустая строка перед train_model.
+L33: Определяет train_model: обучает модель на синтетических находках (finding, label).
+L34: Если sklearn недоступен, возвращает ModelWrapper с model=None.
+L35: Формирует матрицу признаков x из всех findings.
+L36: Формирует список меток y.
+L37: Создаёт RandomForestClassifier с 64 деревьями и фиксированным random_state.
+L38: Обучает модель на x и y.
+L39: Возвращает ModelWrapper с обученной моделью.
+L40: Пустая строка.
+L41: Пустая строка перед predict_proba.
+L42: Определяет predict_proba: возвращает вероятность "истинной" уязвимости.
+L43: Если sklearn недоступен или модель None, возвращает None.
+L44: Формирует список признаков для одного finding.
+L45: Вызывает predict_proba модели для x.
+L46: Если модель бинарная (2 класса), возвращает вероятность класса 1.
+L47: Иначе возвращает максимальную вероятность по классам.

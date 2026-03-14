@@ -1,0 +1,15 @@
+requirements.txt line-by-line
+L1: PyYAML dependency for parsing YAML rules/configs.
+L2: python-slugify for generating stable rule IDs.
+L3: pytest for running tests.
+L4: fastapi for the API backend.
+L5: uvicorn server for running FastAPI.
+L6: pydantic for data validation and schemas.
+L7: python-multipart to support multipart form uploads.
+L8: requests HTTP client for external API calls.
+L9: websockets library for realtime features.
+L10: reportlab for generating reports (PDF/doc).
+L11: watchdog for filesystem monitoring.
+L12: psutil for system/process metrics.
+L13: prometheus-client for Prometheus metrics export.
+L14: flask as an additional web framework dependency.

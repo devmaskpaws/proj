@@ -1,0 +1,8 @@
+import{j as t}from"./react-vendor-DeCpMQWl.js";const u=({tabs:i,activeTab:s,onChange:d,variant:n="default",className:l="",...c})=>{const x={default:"border-b border-cyan-500/20",pills:"",underline:"border-b-2 border-cyan-500/20"},o={default:{base:"px-4 py-2 text-sm font-medium transition-all duration-200 border-b-2 border-transparent",active:"border-cyan-500 text-cyan-400",inactive:"text-gray-400 hover:text-gray-300 hover:border-cyan-500/50"},pills:{base:"px-4 py-2 text-sm font-medium transition-all duration-200 rounded-lg",active:"bg-gradient-to-r from-cyan-500 to-blue-500 text-white shadow-lg shadow-cyan-500/50",inactive:"text-gray-400 hover:bg-[#1a1f3a] hover:text-white border border-cyan-500/20"},underline:{base:"px-4 py-2 text-sm font-medium transition-all duration-200 border-b-2 border-transparent",active:"border-cyan-500 text-cyan-400",inactive:"text-gray-400 hover:text-gray-300 hover:border-cyan-500/50"}},a=o[n]||o.default;return t.jsx("div",{className:`${x[n]} ${l}`,...c,children:t.jsx("div",{className:"flex space-x-2",role:"tablist",children:i.map(e=>{const r=s===e.value;return t.jsxs("button",{onClick:()=>d(e.value),role:"tab","aria-selected":r,className:`
+                ${a.base}
+                ${r?a.active:a.inactive}
+                flex items-center gap-2
+              `,children:[e.icon&&t.jsx("span",{className:"text-base",children:e.icon}),e.label,e.badge!==void 0&&t.jsx("span",{className:`
+                  ml-1 px-2 py-0.5 text-xs font-medium rounded-full
+                  ${r?"bg-white/20 text-white":"bg-[#1a1f3a] text-gray-400 border border-cyan-500/20"}
+                `,children:e.badge})]},e.value)})})})};export{u as T};

@@ -1,0 +1,27 @@
+prometheus/prometheus.yml line-by-line
+L1: Start global Prometheus settings.
+L2: Set default scrape interval to 15s.
+L3: Set rule evaluation interval to 15s.
+L4: Blank line.
+L5: Start rule_files section for alerting/recording rules.
+L6: Commented example rule file.
+L7: Commented example rule file.
+L8: Blank line.
+L9: Start scrape_configs list.
+L10: Comment for SAST scanner metrics job.
+L11: Define job name 'sast-scanner'.
+L12: Start static_configs for fixed targets.
+L13: Scrape target backend:9090 (metrics endpoint).
+L14: Override scrape interval to 10s for this job.
+L15: Set metrics path to /metrics.
+L16: Blank line.
+L17: Comment for node-exporter job.
+L18: Define job name 'node-exporter'.
+L19: Start static_configs.
+L20: Scrape target node-exporter:9100.
+L21: Set scrape interval to 15s for this job.
+L22: Blank line.
+L23: Comment for Prometheus self-scrape job.
+L24: Define job name 'prometheus'.
+L25: Start static_configs.
+L26: Scrape target localhost:9090.

@@ -1,0 +1,4 @@
+sast_yaml_rules/__init__.py line-by-line (very detailed)
+L1: Defines the module-level __all__ list; this controls what is exported when someone does `from sast_yaml_rules import *`, restricting public names to the list.
+L2: Adds the string "core" as the only publicly exported symbol from this package; it signals that the `core` subpackage is the intended entry point for wildcard imports.
+L3: Closes the list literal for __all__.

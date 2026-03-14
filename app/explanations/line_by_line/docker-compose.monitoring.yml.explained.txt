@@ -1,0 +1,79 @@
+docker-compose.monitoring.yml line-by-line
+L1: Declare Compose file version 3.8.
+L2: Blank line.
+L3: Start services section.
+L4: Comment for backend service.
+L5: Define backend service.
+L6: Begin build configuration.
+L7: Build context set to repo root.
+L8: Use Dockerfile.backend.
+L9: Start ports section.
+L10: Map API port 3000.
+L11: Map Prometheus metrics port 9090.
+L12: Start volumes section.
+L13: Mount data directory into /app/data.
+L14: Mount tools directory into /app/tools.
+L15: Mount logs directory into /app/logs.
+L16: Start environment section.
+L17: Set Prometheus metrics port env var.
+L18: Start networks section.
+L19: Connect backend to monitoring network.
+L20: Blank line.
+L21: Comment for Prometheus.
+L22: Define prometheus service.
+L23: Use prom/prometheus image.
+L24: Start ports section.
+L25: Map host 9091 to container 9090.
+L26: Start volumes section.
+L27: Mount Prometheus config file.
+L28: Mount Prometheus data volume.
+L29: Start command section.
+L30: Set Prometheus config file path.
+L31: Set TSDB storage path.
+L32: Set console libraries path.
+L33: Set console templates path.
+L34: Set retention time.
+L35: Enable lifecycle endpoints.
+L36: Start networks section.
+L37: Connect Prometheus to monitoring network.
+L38: Blank line.
+L39: Comment for Grafana.
+L40: Define grafana service.
+L41: Use grafana image.
+L42: Start ports section.
+L43: Map host 3001 to container 3000.
+L44: Start volumes section.
+L45: Mount Grafana data volume.
+L46: Mount provisioning configs.
+L47: Mount dashboards directory.
+L48: Start environment section.
+L49: Set Grafana admin password.
+L50: Disable user sign-up.
+L51: Install grafana-piechart-panel plugin.
+L52: Start networks section.
+L53: Connect Grafana to monitoring network.
+L54: Blank line.
+L55: Comment for node-exporter.
+L56: Define node-exporter service.
+L57: Use prom/node-exporter image.
+L58: Start ports section.
+L59: Map host 9100 to container 9100.
+L60: Start volumes section.
+L61: Mount /proc read-only.
+L62: Mount /sys read-only.
+L63: Mount rootfs read-only.
+L64: Start command section.
+L65: Set procfs path inside container.
+L66: Set rootfs path inside container.
+L67: Set sysfs path inside container.
+L68: Exclude system mount points from filesystem collector.
+L69: Start networks section.
+L70: Connect node-exporter to monitoring network.
+L71: Blank line.
+L72: Start volumes declaration.
+L73: Declare prometheus_data volume.
+L74: Declare grafana_data volume.
+L75: Blank line.
+L76: Start networks declaration.
+L77: Define monitoring network.
+L78: Set bridge driver.

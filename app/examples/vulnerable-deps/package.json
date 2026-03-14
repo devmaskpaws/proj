@@ -1,0 +1,14 @@
+{
+  "name": "vulnerable-deps-example",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "lodash": "4.17.11",
+    "minimist": "1.2.0",
+    "merge": "1.2.1",
+    "jquery": "3.4.0",
+    "serialize-javascript": "2.1.1"
+  }
+}
+
+

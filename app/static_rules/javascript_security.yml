@@ -1,0 +1,49 @@
+name: "JavaScript Security Detector"
+description: "Common security vulnerabilities in JavaScript code"
+tags: [javascript, security, signature]
+categories: [security]
+language: javascript
+
+rules:
+  - id: "js_xss_vulnerability"
+    pattern: "(innerHTML|document\\.write)\\s*=\\s*[^)]*\\+"
+    severity: "HIGH"
+    description: "XSS vulnerability - user input concatenated into DOM"
+    recommendation: "Use textContent or DOM API instead of innerHTML"
+    
+  - id: "js_sql_injection"
+    pattern: "(query|db\\.run|db\\.get)\\s*\\(['\"].*\\{\\s*.*['\"]"
+    severity: "HIGH"
+    description: "SQL injection vulnerability"
+    recommendation: "Use parameterized queries"
+    
+  - id: "js_command_injection"
+    pattern: "child_process\\.(exec|spawn)\\s*\\([^)]*\\+"
+    severity: "CRITICAL"
+    description: "Command injection vulnerability"
+    recommendation: "Use argument arrays instead of string concatenation"
+    
+  - id: "js_eval_usage"
+    pattern: "eval\\s*\\("
+    severity: "CRITICAL"
+    description: "eval() allows arbitrary code execution"
+    recommendation: "Never use eval(), use Function constructor or code generation safely"
+    
+  - id: "js_unsafe_deserialization"
+    pattern: "JSON\\.parse\\(.*exec|crypt"
+    severity: "HIGH"
+    description: "Unsafe deserialization pattern"
+    recommendation: "Validate and sanitize input before parsing"
+    
+  - id: "js_insecure_random"
+    pattern: "Math\\.random\\(\\)|Math\\.floor.*random"
+    severity: "LOW"
+    description: "Insecure random number generation for cryptographic purposes"
+    recommendation: "Use crypto.randomBytes() for security-sensitive random numbers"
+    
+  - id: "js_hardcoded_secret"
+    pattern: "(apiKey|token|password|secret)\\s*[:=]\\s*['\"][^'\"]{8,}['\"]"
+    severity: "HIGH"
+    description: "Hardcoded secret in source code"
+    recommendation: "Use environment variables or secure configuration"
+

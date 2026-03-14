@@ -1,0 +1,13 @@
+grafana/provisioning/dashboards/dashboards.yml line-by-line
+L1: Grafana provisioning API version.
+L2: Blank line.
+L3: Start providers list.
+L4: Provider name 'default'.
+L5: Organization ID 1.
+L6: Empty folder name (root).
+L7: Provider type file (load dashboards from files).
+L8: Allow deletion from UI.
+L9: Polling interval for dashboard updates (10s).
+L10: Allow UI updates to dashboards.
+L11: Start options block.
+L12: Filesystem path to dashboard JSON files.

@@ -1,0 +1,20 @@
+name: "AI Security Detector"
+description: "AI-powered security vulnerability detection using LLM analysis"
+tags: [ai, security, python, javascript, typescript, java, go, ruby, c, cpp]
+categories: [security, ai]
+deprecated: false
+source: "https://github.com/sast-yaml-rules/ai-detector"
+homepage: "https://github.com/sast-yaml-rules/ai-detector"
+license: "MIT"
+types:
+  - ai
+  - cli
+plans:
+  oss: true
+  free: true
+pricing: "Free with API key"
+resources:
+  - title: "AI Security Detection Documentation"
+    url: "https://docs.sast-yaml-rules.com/ai-detection"
+  - title: "LLM Integration Guide"
+    url: "https://docs.sast-yaml-rules.com/llm-integration"

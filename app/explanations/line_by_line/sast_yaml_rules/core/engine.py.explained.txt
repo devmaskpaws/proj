@@ -1,0 +1,852 @@
+sast_yaml_rules/core/engine.py — построчное объяснение (part 1) (максимально подробно, русский)
+
+Код (фрагмент):
+```python
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import uuid
+import hashlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional, Tuple
+
+from sast_yaml_rules.core.yaml_loader import load_tools_dir
+from sast_yaml_rules.core.normalizer import normalize_tools, Rule
+from sast_yaml_rules.core.parsers import python_parser, js_parser, java_parser, go_parser
+from sast_yaml_rules.core.detectors import signature_detector, heuristic_detector, taint_detector
+from sast_yaml_rules.core.rule_store import save_rules
+from sast_yaml_rules.core.dependency_scanner import scan_dependencies, DependencyVulnerability
+from sast_yaml_rules.ai.ai_client import AIClient, AIConfig
+from sast_yaml_rules.ai.explain import explain_finding, explain_findings_batch
+from sast_yaml_rules.ml.filter_model import ModelWrapper, predict_proba
+from sast_yaml_rules.core.cwe import extract_cwe_id, infer_cwe_id, normalize_vuln_type
+
+# Simple in-memory cache for rules
+_rules_cache: Dict[str, List[Dict[str, Any]]] = {}
+
+
+def _get_rules_cache_key(rules_dir: str, languages: Optional[List[str]] = None) -> str:
+    """Generate cache key for rules based on directory and languages."""
+    key_data = f"{rules_dir}:{sorted(languages) if languages else 'all'}"
+    return hashlib.md5(key_data.encode()).hexdigest()
+
+
+def _load_rules_cached(rules_dir: str, languages: Optional[List[str]] = None, 
+                      normalized_rules_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Load rules with caching for performance."""
+    cache_key = _get_rules_cache_key(rules_dir, languages)
+    
+    if cache_key in _rules_cache:
+        print(f"Using cached rules (key: {cache_key[:8]}...)")
+        return _rules_cache[cache_key]
+    
+    # Load rules normally
+    rules = _load_rules(rules_dir, normalized_rules_path)
+    
+    # Cache the rules
+    _rules_cache[cache_key] = rules
+    print(f"Cached rules (key: {cache_key[:8]}...)")
+    
+    return rules
+
+
+def _batch_ai_explanations(findings: List[Dict[str, Any]], ai_client: AIClient, 
+                          batch_size: int = 5) -> List[Dict[str, Any]]:
+    """Process AI explanations in batches for better performance."""
+    if not ai_client or not findings:
+        return findings
+    
+    # Group findings by file to batch similar requests
+    file_groups = {}
+    for finding in findings:
+        file_path = finding.get("file", "")
+        if file_path not in file_groups:
+            file_groups[file_path] = []
+        file_groups[file_path].append(finding)
+    
+    # Process each file group
+    for file_path, file_findings in file_groups.items():
+        # Process in batches
+        for i in range(0, len(file_findings), batch_size):
+            batch = file_findings[i:i + batch_size]
+            for finding in batch:
+                try:
+                    ai_res = explain_finding(finding, {"tool_name": "Batch AI", "rule_type": "batch"}, ai_client)
+                    if ai_res and ai_res.text:
+                        finding["description"] = ai_res.text
+                except Exception as e:
+                    print(f"AI explanation failed for {finding.get('file', 'unknown')}: {e}")
+                    continue
+    
+    return findings
+
+
+def clear_rules_cache():
+    """Clear the rules cache to free memory."""
+    global _rules_cache
+    _rules_cache.clear()
+    print("Rules cache cleared")
+
+
+def get_rules_cache_stats() -> Dict[str, Any]:
+    """Get statistics about the rules cache."""
+    return {
+        "cache_size": len(_rules_cache),
+        "cache_keys": list(_rules_cache.keys()),
+        "total_rules_cached": sum(len(rules) for rules in _rules_cache.values())
+    }
+
+@dataclass
+class ScanParams:
+    path: str
+    rules_dir: str
+    output: Optional[str] = None
+    include_deprecated: bool = False
+    languages: Optional[List[str]] = None
+    jobs: int = 4
+    ai_batch_size: int = 5
+    dry_run: bool = False
+    ai: bool = False
+    ml: bool = False
+    dependencies: bool = False  # Enable dependency scanning
+    progress_callback: Optional[Any] = None  # Callback for progress updates
+
+
+def _load_rules(rules_dir: str, normalized_rules_path: Optional[str] = None) -> List[Rule]:
+    # Prefer normalized rules file if present
+    if normalized_rules_path and os.path.exists(normalized_rules_path):
+        with open(normalized_rules_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    # Else load from YAML dir and normalize
+    tools = load_tools_dir(rules_dir)
+    rules = normalize_tools(tools)
+    # Persist to JSON + SQLite in data dir sibling to tools
+    base_dir = os.path.dirname(rules_dir)
+    json_out = os.path.join(base_dir, "normalized_rules.json")
+    db_out = os.path.join(base_dir, "rules.db")
+    save_rules(rules, db_path=db_out, json_path=json_out)
+    return rules
+
+_EXT_TO_LANG = {
+    ".py": "python",
+    ".js": "javascript",
+    ".java": "java",
+    ".go": "go",
+}
+
+_SUPPORTED_EXTENSIONS = {
+    '.py', '.js', '.jsx', '.ts', '.tsx', '.java', '.go', '.php',
+    '.rb', '.cs', '.cpp', '.c', '.h', '.hpp', '.xml', '.json',
+    '.yaml', '.yml', '.sql', '.sh', '.bash', '.ps1', '.bat'
+}
+
+
+def _iter_files(root: str, languages: Optional[List[str]]) -> List[Tuple[str, str]]:
+    matches: List[Tuple[str, str]] = []
+    for dirpath, _, filenames in os.walk(root):
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            ext = os.path.splitext(fn)[1].lower()
+            lang = _EXT_TO_LANG.get(ext)
+            
+            if lang:
+                if languages and lang not in languages:
+                    continue
+                matches.append((full, lang))
+            elif ext in _SUPPORTED_EXTENSIONS:
+                matches.append((full, "generic"))
+    return matches
+
+
+def _parse_file(path: str, language: str) -> Any:
+    if language == "generic":
+        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+            content = f.read()
+        ir = SimpleNamespace()
+        ir.lines = content.splitlines()
+        ir.content = content
+        ir.language = "generic"
+        ir.file_path = path
+        ir.calls = []
+        return ir
+    if language == "python":
+        return python_parser.parse_file(path)
+    if language == "javascript":
+        return js_parser.parse_file(path)
+    if language == "java":
+        return java_parser.parse_file(path)
+    if language == "go":
+        return go_parser.parse_file(path)
+    raise ValueError(f"Unsupported language: {language}")
+
+
+def _rule_applies_to_language(rule: Rule, language: str) -> bool:
+    langs = rule.get("languages") or []
+    if not langs:
+        return True
+    lang_lower = language.lower()
+    langs_lower = [l.lower() if isinstance(l, str) else str(l).lower() for l in langs]
+    return lang_lower in langs_lower
+```
+
+Объяснение строк:
+L1: `from __future__ import annotations` откладывает разрешение аннотаций до времени выполнения, что упрощает ссылки на классы, определённые позже.
+L3-L20: Импорты стандартных модулей: `json`/`os`/`re`/`time` и т.д. нужны для сериализации, путей, регулярных выражений, таймингов, уникальных идентификаторов, хеширования, параллельной обработки, структур данных и типизации.
+L22-L33: Импорты внутри пакета: загрузчики/нормализаторы правил, парсеры, детекторы, сохранение правил, сканер зависимостей, AI-клиент, обёртки ML, CWE-хелперы. Этим достигается интеграция всех подсистем сканера.
+L35: `_rules_cache` — простой словарь (страница: ключ -> список правил) для повторного пользования шаблонов.
+L38-L42: `_get_rules_cache_key` формирует ключ на основе директории правил + сортированного списка языков (для порядка) и хеширует в MD5 для компактности и быстрого сравнения.
+L45-L58: `_load_rules_cached` использует ключ, проверяет кэш, возвращает либо кэшированные правила (и логирует использование), либо вызывает `_load_rules`, сохраняет результат и логирует кэширование.
+L61-L78: `_batch_ai_explanations` агрегирует находки по файлам, делит на пакеты (batch_size=5 по умолчанию), вызывает `explain_finding` для каждой записи, и обновляет поле `description` только если ответ содержит текст; ошибки логируются.
+L81-L86: `clear_rules_cache` очищает кэш и пишет лог.
+L89-L97: `get_rules_cache_stats` возвращает метрику: размер кэша, ключи, общее количество правил.
+L99-L112: `ScanParams` — `@dataclass` с параметрами сканирования: путь, директория правил, путь вывода, язык, число потоков, флаги AI/ML/зависимости и callback.
+L115-L131: `_load_rules` сначала предпочитает уже нормализованный JSON, иначе загружает YAML через `load_tools_dir` и нормализует, сохраняет в JSON и SQLite (две цели: быстро прочитать позже, сохраняет структуру), и возвращает `Rule`.
+L133-L140: `_EXT_TO_LANG` и `_SUPPORTED_EXTENSIONS` определяют простую маппинг-таблицу расширений в языки и список поддерживаемых файлов, чтобы включать те без парсера.
+L142-L154: `_iter_files` идёт по дереву, извлекает язык по расширению, применяет фильтр `languages` и включает даже «generic» файлы с известными расширениями.
+L156-L180: `_parse_file` возвращает IR: если `generic`, читает файл целиком и упаковывает в `SimpleNamespace`; иначе вызывает соответствующий парсер; если язык не поддерживается — бросает `ValueError`.
+L182-L188: `_rule_applies_to_language` проверяет, применимо ли правило к языку: если `languages` пуст, правило универсально; иначе сравнивает в нижнем регистре.
+
+--- часть 2 ---
+
+Код (продолжение):
+```python
+
+def _run_detectors(ir: Any, rule: Rule) -> List[Dict[str, Any]]:
+    findings: List[Dict[str, Any]] = []
+    rule_type = rule.get("rule_type", "heuristic")
+    pattern = rule.get("pattern")
+    tool_name = rule.get("tool_name", "").lower()
+    
+    if rule_type == "signature" and isinstance(pattern, str) and pattern and pattern.strip():
+        findings.extend(signature_detector.match(ir, rule))
+    elif rule_type == "heuristic":
+        findings.extend(heuristic_detector.match(ir, rule))
+    elif rule_type == "taint":
+        findings.extend(taint_detector.analyze(ir, [rule]))
+    
+    if not findings:
+        if "pickle" in tool_name or (pattern and "pickle" in str(pattern)):
+            findings.extend(signature_detector.detect_pickle_unsafe(ir))
+        if "path" in tool_name or "traversal" in tool_name or "directory" in tool_name:
+            findings.extend(signature_detector.detect_path_traversal(ir))
+        if "secret" in tool_name or "key" in tool_name or "credential" in tool_name:
+            findings.extend(signature_detector.detect_hardcoded_secrets(ir))
+    
+    return findings
+
+
+def _run_builtin_detectors(ir: Any) -> List[Dict[str, Any]]:
+    findings = []
+    findings.extend(signature_detector.detect_pickle_unsafe(ir))
+    findings.extend(signature_detector.detect_path_traversal(ir))
+    findings.extend(signature_detector.detect_hardcoded_secrets(ir))
+    findings.extend(signature_detector.detect_command_injection(ir))
+    findings.extend(signature_detector.detect_open_redirect(ir))
+    findings.extend(signature_detector.detect_sql_injection(ir))
+    findings.extend(signature_detector.detect_weak_crypto(ir))
+    findings.extend(signature_detector.detect_xxe(ir))
+    findings.extend(signature_detector.detect_pii_data(ir))
+    findings.extend(signature_detector.detect_phi_data(ir))
+    findings.extend(signature_detector.detect_data_exposure(ir))
+    return findings
+
+
+def _severity_from_rule(rule: Rule, finding: Dict[str, Any]) -> str:
+    if "metadata" in rule and isinstance(rule["metadata"], dict):
+        meta_severity = rule["metadata"].get("severity")
+        if meta_severity:
+            return str(meta_severity).upper()
+    if "severity" in rule:
+        return str(rule["severity"]).upper()
+    if finding.get("severity"):
+        return finding["severity"]
+    if rule.get("rule_type") == "taint":
+        return "HIGH"
+    if rule.get("rule_type") == "signature":
+        return "MEDIUM"
+    return "LOW"
+```
+
+Объяснение:
+L1-L3: `_run_detectors` агрегирует находки для правила. По `rule_type` выбирает детекторы: `signature`, `heuristic`, `taint`. Если первые не дали результатов, по имени/паттерну запускаются сигнатурные детекторы `pickle`, `path traversal`, `hardcoded secrets`.
+L5-L19: `_run_builtin_detectors` всегда запускает набор сигнатурных детекторов (pickle, path traversal, secrets, command injection, open redirect, SQLi, weak crypto, XXE) плюс PII/PHI/вывод данных. Это обеспечивает базовый уровень покрытия перед применением пользовательских правил.
+L21-L34: `_severity_from_rule` возвращает severity в порядке приоритета: сначала метаданные (если есть), потом поле severity, потом уже из самой находки. Если ничего нет, устанавливает HIGH для taint, MEDIUM для signature, LOW в остальном.
+
+--- часть 3 (scan) ---
+
+Код (основная функция `scan` и связанная логика):
+```python
+
+def scan(params: ScanParams) -> Dict[str, Any]:
+    """Run the scan and return a report dict.
+
+    If output is provided, write JSON report to that path.
+    """
+    print(f"[ENGINE] Starting scan with progress_callback: {params.progress_callback is not None}")
+    
+    start_time = time.time()
+    start_time_iso = datetime.utcnow().isoformat() + "Z"
+    
+    stats = {
+        "start_time": start_time_iso,
+        "files_scanned": 0,
+        "lines_scanned": 0,
+        "ai_enabled": params.ai,
+        "ai_model": None,
+        "ai_requests_count": 0,
+        "ai_response_times": [],
+        "cache_hits": 0,
+        "cache_misses": 0
+    }
+    
+    rules = _load_rules_cached(params.rules_dir, params.languages, 
+                              normalized_rules_path=os.path.join(os.path.dirname(params.rules_dir), "normalized_rules.json"))
+    print(f"[ENGINE] Loaded {len(rules)} total rules from {params.rules_dir}")
+    if params.languages:
+        params.languages = [l.lower() for l in params.languages]
+    
+    if params.languages:
+        rules_before = len(rules)
+        rules = [rule for rule in rules if _rule_applies_to_language(rule, params.languages[0]) or 
+                 any(_rule_applies_to_language(rule, lang) for lang in params.languages)]
+        print(f"[ENGINE] Optimized rules count: {len(rules)} (filtered from {rules_before} by languages: {params.languages})")
+        rule_types = {}
+        for rule in rules:
+            rt = rule.get("rule_type", "unknown")
+            rule_types[rt] = rule_types.get(rt, 0) + 1
+        print(f"[ENGINE] Rule types distribution: {rule_types}")
+        rules_with_patterns = sum(1 for r in rules if r.get("pattern") and isinstance(r.get("pattern"), str) and len(r.get("pattern", "")) > 0)
+        print(f"[ENGINE] Rules with valid patterns: {rules_with_patterns} out of {len(rules)}")
+
+    files = _iter_files(params.path, params.languages)
+    if params.dry_run:
+        return {
+            "scan_id": str(uuid.uuid4()),
+            "path": os.path.abspath(params.path),
+            "timestamp": start_time_iso,
+            "findings": [],
+            "stats": {"files": len(files), "rules": len(rules)},
+        }
+
+    irs: List[Tuple[str, str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max(1, params.jobs)) as ex:
+        futures = {ex.submit(_parse_file, path, lang): (path, lang) for path, lang in files}
+        for fut in as_completed(futures):
+            path, lang = futures[fut]
+            try:
+                ir = fut.result()
+                if ir:
+                    irs.append((path, lang, ir))
+            except Exception as e:
+                print(f"[ENGINE] Error parsing {path} ({lang}): {e}")
+                continue
+```
+
+Объяснение:
+L1-L8: `scan` печатает старт, измеряет время и хранит статистику (флаги AI, модель, тайминги, кэш).
+L10-L20: Загружает правила из кэша `_load_rules_cached` и показывает количество.
+L21-L29: Если фильтр языков указан, нормализует список (в lower), фильтрует правила по языкам и логирует распределение типов правил/наличие шаблонов.
+L31-L37: `_iter_files` получает список файлов; если dry_run – возвращает заглушку с количеством файлов и правил.
+L39-L48: Парсит файлы параллельно через ThreadPoolExecutor и добавляет IR-объекты в список `irs`, логируя ошибки при парсинге.
+
+--- часть 4 (scan process, findings loop) ---
+
+Код (продолжение `scan`):
+```python
+    ai_client: Optional[AIClient] = None
+    ai_explain_mode = os.environ.get("SAST_AI_EXPLAIN_MODE", "").strip().lower()
+    ai_explain_batch_size = int(os.environ.get("SAST_AI_EXPLAIN_BATCH_SIZE", "10"))
+    ai_detector_enabled = os.environ.get("SAST_AI_DETECTOR_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
+    if params.ai:
+        provider = os.environ.get("SAST_AI_PROVIDER", "none").strip().lower()
+        api_key = os.environ.get("SAST_AI_API_KEY")
+        model = os.environ.get("SAST_AI_MODEL")
+        if provider in {"", "none"}:
+            if api_key:
+                provider = "google"
+            elif os.environ.get("OLLAMA_BASE_URL"):
+                provider = "ollama"
+        if not model:
+            if provider == "ollama":
+                model = os.environ.get("OLLAMA_MODEL") or "gemma3:4b"
+            elif provider == "google":
+                model = "gemini-1.5-flash"
+        print(f"AI Config: provider={provider}, api_key={'***' if api_key else 'None'}, model={model}")
+        ai_client = AIClient(AIConfig(provider=provider, api_key=api_key, model=model))
+        print(f"AI Client available: {ai_client.available() if ai_client else False}")
+        if not ai_explain_mode:
+            ai_explain_mode = "batch" if provider == "google" else "per_finding"
+        stats["ai_model"] = model
+
+    ml_wrapper: Optional[ModelWrapper] = None
+    findings: List[Dict[str, Any]] = []
+    
+    def process_file(file_data):
+        path, lang, ir = file_data
+        file_findings = []
+        print(f"Processing file: {path} ({lang}), IR type: {type(ir)}")
+        if isinstance(ir, dict):
+            ir_obj = SimpleNamespace()
+            ir_obj.lines = ir.get("lines", [])
+            ir_obj.content = ir.get("content", "")
+            ir_obj.language = ir.get("language", lang)
+            ir_obj.file_path = path
+            ir_obj.calls = ir.get("calls", [])
+            ir = ir_obj
+            print(f"  Converted dict IR to object for {path}")
+        lines_count = 0
+        lines = []
+        try:
+            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                lines = f.readlines()
+                lines_count = len(lines)
+                if not hasattr(ir, 'lines') or not ir.lines:
+                    ir.lines = lines
+        except Exception as e:
+            print(f"Error reading file {path}: {e}")
+            if not hasattr(ir, 'lines'):
+                ir.lines = []
+        builtin_findings = _run_builtin_detectors(ir)
+        print(f"Built-in detectors found {len(builtin_findings)} findings for {path}")
+```
+
+Объяснение:
+L1-L8: Подготавливает настройки AI: режим объяснений (batch, per_finding), размер батча и флаг, включен ли детектор; если `params.ai`, определяет провайдера по переменным окружения или API-ключу, автоматически подставляет модель и инициирует `AIClient`, обновляет статистику.
+L10-L12: `ml_wrapper` не используется на старте (оставлен для будущих ML-детекторов); переменная `findings` собирает итоговый список находок.
+L14-L37: `process_file` — функция, которую будут выполнять потоки: преобразует IR из словаря, читает строки в файл (вставляет их в IR, чтобы детекторы имели `lines`), запускает built-in детекторы и логирует количество находок.
+
+--- часть 5 (process_file continuation) ---
+
+Код (продолжение `process_file`):
+```python
+        def get_builtin_description(match_type, code_snippet):
+            if not code_snippet:
+                return "Security vulnerability detected"
+            code_lower = code_snippet.lower()
+            code_orig = code_snippet
+            if "pickle.loads" in code_orig or "pickle.load(" in code_orig:
+                return "Unsafe pickle deserialization. pickle.loads() can execute arbitrary code from untrusted sources."
+            elif "../" in code_orig or "..\" in code_orig or ".." in code_orig:
+                return "Path traversal vulnerability. User input may allow accessing files outside intended directory."
+            elif any(kw in code_lower for kw in ["api_key", "secret", "password", "token", "credential", "private_key"]):
+                return "Hardcoded secret detected. Store credentials in environment variables or secure vaults."
+            elif any(cmd in code_lower for cmd in ["os.system", "subprocess", "eval(", "exec(", "__import__"]):
+                return "Command injection risk. User input used in system commands without sanitization."
+            elif "redirect" in code_lower or "location:" in code_lower or "window.location" in code_lower:
+                return "Open redirect vulnerability. User-controlled URL used in redirect without validation."
+            elif any(sql in code_lower for sql in ["execute(", "query(", "sql", "cursor.execute"]):
+                return "SQL injection risk. User input concatenated into SQL query. Use parameterized queries."
+            elif any(hash in code_lower for hash in ["md5", "sha1", "des", "rc4"]):
+                return "Weak cryptographic algorithm. MD5/SHA1/DES/RC4 are cryptographically broken."
+            elif "xml" in code_lower and ("parse" in code_lower or "etree" in code_lower):
+                return "XXE vulnerability. XML parser may process external entities from untrusted input."
+            elif any(pii in code_lower for pii in ["ssn", "credit_card", "passport", "phone_number", "email"]):
+                return "PII data exposure. Personally identifiable information may be exposed."
+            else:
+                return "Security vulnerability detected in code"
+
+        def get_builtin_vuln_type(code_snippet):
+            if not code_snippet:
+                return None
+            code_lower = code_snippet.lower()
+            code_orig = code_snippet
+            if "pickle.loads" in code_orig or "pickle.load(" in code_orig:
+                return "Insecure Deserialization"
+            if "../" in code_orig or "..\" in code_orig or ".." in code_orig:
+                return "Path Traversal"
+            if any(kw in code_lower for kw in ["api_key", "secret", "password", "token", "credential", "private_key"]):
+                return "Hardcoded Secret"
+            if any(cmd in code_lower for cmd in ["os.system", "subprocess", "eval(", "exec(", "__import__"]):
+                return "Command Injection"
+            if "redirect" in code_lower or "location:" in code_lower or "window.location" in code_lower:
+                return "Open Redirect"
+            if any(sql in code_lower for sql in ["execute(", "query(", "sql", "cursor.execute"]):
+                return "SQL Injection"
+            if any(hash in code_lower for hash in ["md5", "sha1", "des", "rc4"]):
+                return "Weak Cryptography"
+            if "xml" in code_lower and ("parse" in code_lower or "etree" in code_lower):
+                return "XML External Entity (XXE)"
+            if any(pii in code_lower for pii in ["ssn", "credit_card", "passport", "phone_number", "email"]):
+                return "Information Exposure"
+            return None
+```
+
+Объяснение:
+L1-L8: `get_builtin_description` формирует читаемое пояснение по сигнатурным находкам, определяя тип уязвимости на основе ключевых подстрок (pickle, path traversal, secrets, command injection, open redirect, SQLi, weak crypto, XXE, PII). Если ничего не найдено, возвращается общее сообщение.
+L10-L23: `get_builtin_vuln_type` очищает название уязвимости для вынесения в `vulnerability_type`/CWE, повторяя те же эвристики, чтобы дать более точную классификацию (Insecure Deserialization, Path Traversal, Hardcoded Secret и т.д.).
+
+--- часть 6 (findings assembly, AI detection, rule-based loops) ---
+
+Код:
+```python
+        for f in builtin_findings:
+            f_out = {
+                "file": path,
+                "line": f.get("line", 1),
+                "rule_id": "builtin",
+                "tool_name": "Built-in Detector",
+                "language": lang,
+                "match_type": f.get("match_type", "signature"),
+                "severity": f.get("severity", "HIGH"),
+                "raw_confidence": 0.8,
+                "final_confidence": 0.8,
+                "code_snippet": f.get("code_snippet", ""),
+            }
+            vuln_type = f.get("vulnerability_type") or get_builtin_vuln_type(f.get("code_snippet", ""))
+            if vuln_type:
+                normalized_type, cwe_id = normalize_vuln_type(vuln_type)
+                f_out["vulnerability_type"] = normalized_type or vuln_type
+                f_out["cwe_id"] = cwe_id or infer_cwe_id(vuln_type)
+            else:
+                cwe_id = extract_cwe_id(f.get("description", ""))
+                if cwe_id:
+                    f_out["cwe_id"] = cwe_id
+            if params.ai and ai_client and ai_explain_mode not in {"batch", "scan"}:
+                ai_start = time.time()
+                ai_res = explain_finding(f_out, {"tool_name": "Built-in Detector", "rule_type": "builtin"}, ai_client, concise=True)
+                ai_end = time.time()
+                if ai_res and ai_res.text:
+                    f_out["description"] = ai_res.text
+                    stats["ai_requests_count"] += 1
+                    stats["ai_response_times"].append(ai_end - ai_start)
+                else:
+                    f_out["description"] = get_builtin_description(f.get("match_type"), f.get("code_snippet", ""))
+            elif not params.ai:
+                f_out["description"] = get_builtin_description(f.get("match_type"), f.get("code_snippet", ""))
+            file_findings.append(f_out)
+        
+        if params.ai and ai_client and ai_detector_enabled:
+            ai_start = time.time()
+            ai_findings = signature_detector.detect_ai_vulnerabilities(ir, ai_client)
+            ai_end = time.time()
+            stats["ai_requests_count"] += 1
+            stats["ai_response_times"].append(ai_end - ai_start)
+            provider_label = (ai_client.config.provider or "ai").strip()
+            if provider_label == "ollama":
+                tool_name = "Ollama Security Detector"
+            elif provider_label == "google":
+                tool_name = "Gemini Security Detector"
+            else:
+                tool_name = f"{provider_label.title()} Security Detector"
+            for f in ai_findings:
+                f_out = {
+                    "file": path,
+                    "line": f.get("line", 1),
+                    "rule_id": "ai_detect",
+                    "tool_name": tool_name,
+                    "language": lang,
+                    "match_type": f.get("match_type", "ai"),
+                    "severity": f.get("severity", "MEDIUM"),
+                    "raw_confidence": 0.9,
+                    "final_confidence": 0.9,
+                    "code_snippet": f.get("code_snippet", ""),
+                    "vulnerability_type": f.get("vulnerability_type", ""),
+                    "cwe_id": f.get("cwe_id", ""),
+                    "description": f.get("description", ""),
+                    "recommendation": f.get("recommendation", ""),
+                    "attack_vector": f.get("attack_vector", ""),
+                    "impact": f.get("impact", ""),
+                }
+                file_findings.append(f_out)
+```
+
+Объяснение:
+L1-L20: Преобразует каждую built-in находку в стандартный словарь с file/line/description, нормализует тип уязвимости через `normalize_vuln_type` и пытается вытянуть CWE. Добавляет AI-описание (если включено и режим не batch/scan), иначе использует короткое текстовое объяснение.
+L22-L40: Если AI-детектор разрешен, вызывает `detect_ai_vulnerabilities`, логирует время и количество запросов, нормирует название инструмента и добавляет AI-находки c `rule_id = ai_detect`.
+
+--- часть 7 (rule loop, batching, finishing) ---
+
+Код:
+```python
+        rule_idx = 0
+        rules_applied = 0
+        rules_with_findings = 0
+        signature_rules_tested = 0
+        for rule in rules:
+            if rule.get("deprecated") and not params.include_deprecated:
+                continue
+            if not _rule_applies_to_language(rule, lang):
+                continue
+            rules_applied += 1
+            if params.progress_callback:
+                print(f"[ENGINE] Calling progress_callback: {rule_idx + 1}/{len(rules)}")
+                params.progress_callback(rule_idx + 1, len(rules))
+            if rule.get("rule_type") == "signature" and rule.get("pattern"):
+                signature_rules_tested += 1
+                if signature_rules_tested <= 3:
+                    print(f"[ENGINE] Testing signature rule: {rule.get('id', 'unknown')} with pattern: {rule.get('pattern', '')[:60]}")
+            rule_findings = list(_run_detectors(ir, rule))
+            if rule_findings:
+                rules_with_findings += 1
+                if rules_with_findings <= 5:
+                    print(f"[ENGINE] Rule {rule.get('id', 'unknown')} ({rule.get('tool_name', 'unknown')}) found {len(rule_findings)} findings")
+                for f in rule_findings:
+                    f_out = {
+                        "file": path,
+                        "line": f.get("line", 1),
+                        "rule_id": rule.get("id"),
+                        "tool_name": rule.get("tool_name"),
+                        "language": lang,
+                        "match_type": f.get("match_type"),
+                        "severity": _severity_from_rule(rule, f),
+                        "raw_confidence": float(rule.get("confidence_hint", 0.5)),
+                        "final_confidence": float(rule.get("confidence_hint", 0.5)),
+                        "code_snippet": f.get("code_snippet", ""),
+                    }
+                    cwe_id = extract_cwe_id(str(rule.get("tool_name", ""))) or extract_cwe_id(str(rule.get("id", "")))
+                    if cwe_id:
+                        f_out["cwe_id"] = cwe_id
+                    vuln_type = f.get("vulnerability_type")
+                    if vuln_type:
+                        normalized_type, inferred_cwe = normalize_vuln_type(str(vuln_type))
+                        f_out["vulnerability_type"] = normalized_type or vuln_type
+                        if inferred_cwe and not f_out.get("cwe_id"):
+                            f_out["cwe_id"] = inferred_cwe
+                    if f.get("taint_path"):
+                        f_out["taint_path"] = f["taint_path"]
+                    if params.ml and ml_wrapper is not None:
+                        proba = predict_proba(ml_wrapper, f_out)
+                        if proba is not None:
+                            f_out["final_confidence"] = float(proba)
+                    if params.ai and ai_client and ai_explain_mode not in {"batch", "scan"}:
+                        ai_res = explain_finding(f_out, rule, ai_client)
+                        if ai_res:
+                            f_out["ai_provider"] = ai_res.provider
+                            if ai_res.text:
+                                f_out["description"] = ai_res.text
+                    file_findings.append(f_out)
+            rule_idx += 1
+        
+        if rules_applied > 0:
+            print(f"[ENGINE] File {path}: Applied {rules_applied} rules ({signature_rules_tested} signature), {rules_with_findings} found issues, total findings: {len(file_findings)}")
+        
+        if params.ai and ai_client and ai_explain_mode == "batch":
+            def _should_batch_explain(finding: Dict[str, Any]) -> bool:
+                if finding.get("description"):
+                    return False
+                if finding.get("match_type") == "ai" or finding.get("rule_id") == "ai_detect":
+                    return False
+                return True
+            explainable = [f for f in file_findings if _should_batch_explain(f)]
+            if explainable:
+                ai_start = time.time()
+                batch_results = explain_findings_batch(
+                    explainable,
+                    ai_client,
+                    batch_size=ai_explain_batch_size
+                )
+                ai_end = time.time()
+                batch_calls = (len(explainable) + ai_explain_batch_size - 1) // ai_explain_batch_size
+                stats["ai_requests_count"] += batch_calls
+                stats["ai_response_times"].append(ai_end - ai_start)
+                for idx, finding in enumerate(explainable, start=1):
+                    desc = batch_results.get(idx)
+                    if desc:
+                        finding["description"] = desc
+                        finding["ai_provider"] = ai_client.config.provider
+            for f in file_findings:
+                if f.get("rule_id") == "builtin" and not f.get("description"):
+                    f["description"] = get_builtin_description(f.get("match_type"), f.get("code_snippet", ""))
+```
+
+Объяснение:
+L1-L32: Итерирует правила, пропуская устаревшие (если не включены) и несоответствующие языку, вызывает колбэк прогресса, логирует первые три сигнатурных шаблона, собирает находки, нормализует severity/тип/CWE, добавляет taint_path, ML-прогноз (если есть), AI-описание, затем добавляет к `file_findings`.
+L33-L42: Блок логирует, сколько правил применено/найдено.
+L44-L67: Batch режим объяснений AI: собирает находки без описания и запрашивает `explain_findings_batch`, обновляет статистику, записывает описание/провайдера; если описание осталось пустым у builtin — добавляет короткое объяснение.
+
+--- часть 8 (post-processing и dependencies) ---
+
+Код:
+```python
+    with ThreadPoolExecutor(max_workers=max(1, params.jobs)) as ex:
+        futures = {ex.submit(process_file, file_data): file_data for file_data in irs}
+        for fut in as_completed(futures):
+            file_data = futures[fut]
+            try:
+                file_findings, lines_count = fut.result()
+                builtin_count = sum(1 for f in file_findings if f.get("rule_id") == "builtin")
+                if builtin_count > 0:
+                    print(f"[ENGINE] File {file_data[0]} returned {builtin_count} builtin findings out of {len(file_findings)} total")
+                findings.extend(file_findings)
+                stats["files_scanned"] += 1
+                stats["lines_scanned"] += lines_count
+            except Exception as e:
+                print(f"Error processing file {file_data[0]}: {e}")
+                import traceback
+                traceback.print_exc()
+                continue
+
+    if params.dependencies:
+        print("Scanning dependencies for vulnerabilities...")
+        try:
+            dependency_vulns = scan_dependencies(params.path, ai_client=ai_client if params.ai else None)
+            print(f"Found {len(dependency_vulns)} dependency vulnerabilities")
+            for dep_vuln in dependency_vulns:
+                has_file_path = hasattr(dep_vuln, "file_path") and dep_vuln.file_path
+                is_manifest_issue = getattr(dep_vuln, "manifest_issue", False) or (
+                    isinstance(dep_vuln.package_name, str) and dep_vuln.package_name.endswith("_manifest")
+                )
+                is_config_file = has_file_path and not is_manifest_issue
+                if is_config_file:
+                    file_path = getattr(dep_vuln, 'file_path', '')
+                    line_num = getattr(dep_vuln, 'line', 1)
+                    code_snippet = getattr(dep_vuln, 'code_snippet', '')
+                    recommendation = getattr(dep_vuln, 'recommendation', dep_vuln.description)
+                    attack_vector = getattr(dep_vuln, 'attack_vector', '')
+                    impact = getattr(dep_vuln, 'impact', '')
+                    compliance_issue = getattr(dep_vuln, 'compliance_issue', None)
+                    finding = {
+                        "file": file_path,
+                        "line": line_num,
+                        "rule_id": f"config_{dep_vuln.vulnerability_id}",
+                        "tool_name": f"{dep_vuln.package_manager.title()} Config AI Scanner",
+                        "language": dep_vuln.package_manager,
+                        "match_type": "config_ai",
+                        "severity": dep_vuln.severity,
+                        "raw_confidence": 0.85,
+                        "final_confidence": 0.85,
+                        "code_snippet": code_snippet or dep_vuln.description,
+                        "vulnerability_type": dep_vuln.vulnerability_id,
+                        "cwe_id": getattr(dep_vuln, "cwe_id", None),
+                        "description": dep_vuln.description,
+                        "recommendation": recommendation,
+                        "attack_vector": attack_vector,
+                        "impact": impact,
+                        "cve_id": dep_vuln.cve_id,
+                        "compliance_issue": compliance_issue
+                    }
+                elif is_manifest_issue:
+                    file_path = getattr(dep_vuln, 'file_path', '')
+                    line_num = getattr(dep_vuln, 'line', 1)
+                    code_snippet = getattr(dep_vuln, 'code_snippet', '')
+                    recommendation = getattr(dep_vuln, 'recommendation', dep_vuln.description)
+                    attack_vector = getattr(dep_vuln, 'attack_vector', '')
+                    impact = getattr(dep_vuln, 'impact', '')
+                    finding = {
+                        "file": file_path or f"dependencies/{dep_vuln.package_manager}",
+                        "line": line_num,
+                        "rule_id": f"manifest_{dep_vuln.vulnerability_id}",
+                        "tool_name": f"{dep_vuln.package_manager.title()} Dependency Manifest AI Scanner",
+                        "language": dep_vuln.package_manager,
+                        "match_type": "dependency_ai",
+                        "severity": dep_vuln.severity,
+                        "raw_confidence": 0.8,
+                        "final_confidence": 0.8,
+                        "code_snippet": code_snippet or dep_vuln.description,
+                        "vulnerability_type": dep_vuln.vulnerability_id,
+                        "cwe_id": getattr(dep_vuln, "cwe_id", None),
+                        "description": dep_vuln.description,
+                        "recommendation": recommendation,
+                        "attack_vector": attack_vector,
+                        "impact": impact,
+                    }
+                else:
+                    finding = {
+                        "file": f"dependencies/{dep_vuln.package_manager}",
+                        "line": 1,
+                        "rule_id": f"dep_{dep_vuln.vulnerability_id}",
+                        "tool_name": f"{dep_vuln.package_manager.title()} Dependency Scanner",
+                        "language": dep_vuln.package_manager,
+                        "match_type": "dependency",
+                        "severity": dep_vuln.severity,
+                        "raw_confidence": 0.9,
+                        "final_confidence": 0.9,
+                        "code_snippet": f"Package: {dep_vuln.package_name}@{dep_vuln.version}",
+                        "vulnerability_type": dep_vuln.vulnerability_id,
+                        "description": dep_vuln.description,
+                        "recommendation": f"Update {dep_vuln.package_name} to version {dep_vuln.fixed_version}" if dep_vuln.fixed_version else f"Review {dep_vuln.package_name} for security updates",
+                        "attack_vector": f"Dependency vulnerability in {dep_vuln.package_name}",
+                        "impact": f"Potential security risk from vulnerable dependency {dep_vuln.package_name}",
+                        "cve_id": dep_vuln.cve_id,
+                        "cwe_id": getattr(dep_vuln, "cwe_id", None),
+                        "cvss_score": dep_vuln.cvss_score,
+                        "package_name": dep_vuln.package_name,
+                        "package_version": dep_vuln.version,
+                        "vulnerability_id": dep_vuln.vulnerability_id,
+                        "affected_versions": dep_vuln.affected_versions,
+                        "fixed_version": dep_vuln.fixed_version,
+                        "references": dep_vuln.references
+                    }
+                findings.append(finding)
+        except Exception as e:
+            print(f"Error scanning dependencies: {e}")
+```
+
+Объяснение:
+- Блок получает результаты `process_file`, отслеживает линии/бижит (через futures). Обновляет stats, логирует число built-in находок.
+- Если включено `params.dependencies`, вызывает `scan_dependencies`, получает `DependencyVulnerability`, классифицирует (config AI, manifest AI или обычная) и преобразует в формат находок с описанием, рекомендациями и метаданными.
+
+--- часть 9 (AI scan batch explanation, final stats) ---
+
+Код:
+```python
+    if params.ai and ai_client and ai_explain_mode == "scan":
+        def _should_scan_explain(finding: Dict[str, Any]) -> bool:
+            if finding.get("description"):
+                return False
+            if finding.get("match_type") in {"ai", "config_ai", "dependency", "dependency_ai"}:
+                return False
+            if finding.get("rule_id") == "ai_detect":
+                return False
+            return True
+        explainable = [f for f in findings if _should_scan_explain(f)]
+        if explainable:
+            ai_start = time.time()
+            batch_results = explain_findings_batch(
+                explainable,
+                ai_client,
+                batch_size=ai_explain_batch_size
+            )
+            ai_end = time.time()
+            batch_calls = (len(explainable) + ai_explain_batch_size - 1) // ai_explain_batch_size
+            stats["ai_requests_count"] += batch_calls
+            stats["ai_response_times"].append(ai_end - ai_start)
+            for idx, finding in enumerate(explainable, start=1):
+                desc = batch_results.get(idx)
+                if desc:
+                    finding["description"] = desc
+                    finding["ai_provider"] = ai_client.config.provider
+        for f in findings:
+            if f.get("rule_id") == "builtin" and not f.get("description"):
+                f["description"] = "Security vulnerability detected in code"
+
+    end_time = time.time()
+    end_time_iso = datetime.utcnow().isoformat() + "Z"
+    duration_seconds = end_time - start_time
+    ai_response_time_avg = sum(stats["ai_response_times"]) / len(stats["ai_response_times"]) if stats["ai_response_times"] else None
+    final_stats = {
+        "start_time": stats["start_time"],
+        "end_time": end_time_iso,
+        "duration_seconds": round(duration_seconds, 2),
+        "files_scanned": stats["files_scanned"],
+        "lines_scanned": stats["lines_scanned"],
+        "ai_enabled": stats["ai_enabled"],
+        "ai_model": stats["ai_model"],
+        "ai_requests_count": stats["ai_requests_count"],
+        "ai_response_time_avg": round(ai_response_time_avg, 3) if ai_response_time_avg else None,
+        "cache_hits": stats["cache_hits"],
+        "cache_misses": stats["cache_misses"]
+    }
+    report = {
+        "scan_id": str(uuid.uuid4()),
+        "path": os.path.abspath(params.path),
+        "timestamp": start_time_iso,
+        "findings": findings,
+        "statistics": final_stats
+    }
+    if params.output:
+        os.makedirs(os.path.dirname(params.output), exist_ok=True)
+        with open(params.output, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+    return report
+```
+
+Объяснение:
+- В режиме `ai_explain_mode == "scan"` ещё раз проходит по находкам без описания и в batch запрашивает `explain_findings_batch`, затем гарантирует описания для built-in детекторов.
+- После обработки фиксирует временные метрики, рассчитывает среднее время AI-ответов, собирает итоговые статистики и формирует JSON-отчёт (`report`). Если указан путь `output`, записывает JSON с `ensure_ascii=False` и отступами.

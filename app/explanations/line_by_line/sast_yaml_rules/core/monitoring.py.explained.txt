@@ -1,0 +1,1009 @@
+sast_yaml_rules/core/monitoring.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+"""
+Monitoring and metrics collection system for SAST Scanner.
+Provides system health monitoring, performance metrics, and alerting.
+"""
+
+import time
+import psutil
+import threading
+from typing import Dict, List, Any, Optional, Callable
+from datetime import datetime, timezone, timedelta
+from dataclasses import dataclass, asdict
+from collections import defaultdict, deque
+import json
+
+from .logging import get_logger, LogLevel, EventType
+
+
+@dataclass
+class SystemMetric:
+    """System metric data point."""
+    timestamp: str
+    metric_name: str
+    value: float
+    unit: str
+    tags: Optional[Dict[str, str]] = None
+    
+    def __post_init__(self):
+        if self.timestamp is None:
+            self.timestamp = datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class HealthCheck:
+    """Health check result."""
+    name: str
+    status: str  # 'healthy', 'warning', 'critical'
+    message: str
+    timestamp: str
+    details: Optional[Dict[str, Any]] = None
+    
+    def __post_init__(self):
+        if self.timestamp is None:
+            self.timestamp = datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class Alert:
+    """Alert definition."""
+    name: str
+    condition: str
+    threshold: float
+    severity: str  # 'low', 'medium', 'high', 'critical'
+    enabled: bool = True
+    cooldown_minutes: int = 5
+    last_triggered: Optional[str] = None
+
+
+class MetricsCollector:
+    """Collects and stores system metrics."""
+    
+    def __init__(self, max_metrics: int = 10000):
+        self.max_metrics = max_metrics
+        self.metrics: Dict[str, deque] = defaultdict(lambda: deque(maxlen=max_metrics))
+        self.logger = get_logger()
+        self._lock = threading.Lock()
+        
+        # Start background collection
+        self._running = True
+        self._collection_thread = threading.Thread(target=self._collect_metrics, daemon=True)
+        self._collection_thread.start()
+    
+    def _collect_metrics(self):
+        """Background thread to collect system metrics."""
+        while self._running:
+            try:
+                self._collect_system_metrics()
+                time.sleep(10)  # Collect every 10 seconds
+            except Exception as e:
+                self.logger.log_event(
+                    LogLevel.ERROR,
+                    EventType.SYSTEM_ERROR,
+                    f"Error collecting metrics: {str(e)}",
+                    error_code="METRICS_COLLECTION_ERROR"
+                )
+                time.sleep(30)  # Wait longer on error
+    
+    def _collect_system_metrics(self):
+        """Collect system-level metrics."""
+        try:
+            # CPU metrics
+            cpu_percent = psutil.cpu_percent(interval=1)
+            self.add_metric("system.cpu.usage", cpu_percent, "percent")
+            
+            # Memory metrics
+            memory = psutil.virtual_memory()
+            self.add_metric("system.memory.usage", memory.percent, "percent")
+            self.add_metric("system.memory.available", memory.available / (1024**3), "GB")
+            self.add_metric("system.memory.used", memory.used / (1024**3), "GB")
+            
+            # Disk metrics
+            disk = psutil.disk_usage('/')
+            self.add_metric("system.disk.usage", (disk.used / disk.total) * 100, "percent")
+            self.add_metric("system.disk.free", disk.free / (1024**3), "GB")
+            
+            # Process metrics
+            process = psutil.Process()
+            self.add_metric("process.cpu.usage", process.cpu_percent(), "percent")
+            self.add_metric("process.memory.usage", process.memory_info().rss / (1024**2), "MB")
+            self.add_metric("process.threads", process.num_threads(), "count")
+            
+            # Network metrics (if available)
+            try:
+                net_io = psutil.net_io_counters()
+                self.add_metric("system.network.bytes_sent", net_io.bytes_sent / (1024**2), "MB")
+                self.add_metric("system.network.bytes_recv", net_io.bytes_recv / (1024**2), "MB")
+            except (AttributeError, OSError):
+                pass  # Network metrics not available
+            
+        except Exception as e:
+            self.logger.log_event(
+                LogLevel.ERROR,
+                EventType.SYSTEM_ERROR,
+                f"Error collecting system metrics: {str(e)}",
+                error_code="SYSTEM_METRICS_ERROR"
+            )
+    
+    def add_metric(self, name: str, value: float, unit: str, tags: Optional[Dict[str, str]] = None):
+        """Add a metric data point."""
+        metric = SystemMetric(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            metric_name=name,
+            value=value,
+            unit=unit,
+            tags=tags
+        )
+        
+        with self._lock:
+            self.metrics[name].append(metric)
+    
+    def get_metric(self, name: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """Get metric data points."""
+        with self._lock:
+            if name not in self.metrics:
+                return []
+            
+            metrics = list(self.metrics[name])[-limit:]
+            return [asdict(m) for m in metrics]
+    
+    def get_metric_summary(self, name: str, hours: int = 1) -> Optional[Dict[str, Any]]:
+        """Get metric summary for the last N hours."""
+        with self._lock:
+            if name not in self.metrics:
+                return None
+            
+            cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+            recent_metrics = [
+                m for m in self.metrics[name]
+                if datetime.fromisoformat(m.timestamp.replace('Z', '+00:00')) > cutoff_time
+            ]
+            
+            if not recent_metrics:
+                return None
+            
+            values = [m.value for m in recent_metrics]
+            
+            return {
+                'metric_name': name,
+                'count': len(values),
+                'min': min(values),
+                'max': max(values),
+                'avg': sum(values) / len(values),
+                'latest': values[-1],
+                'unit': recent_metrics[0].unit,
+                'time_range_hours': hours
+            }
+    
+    def get_all_metrics_summary(self, hours: int = 1) -> Dict[str, Dict[str, Any]]:
+        """Get summary for all metrics."""
+        summaries = {}
+        
+        with self._lock:
+            for metric_name in self.metrics.keys():
+                summary = self.get_metric_summary(metric_name, hours)
+                if summary:
+                    summaries[metric_name] = summary
+        
+        return summaries
+    
+    def stop(self):
+        """Stop the metrics collector."""
+        self._running = False
+        if self._collection_thread.is_alive():
+            self._collection_thread.join(timeout=5)
+
+
+class HealthMonitor:
+    """Monitors system health and generates alerts."""
+    
+    def __init__(self, metrics_collector: MetricsCollector):
+        self.metrics_collector = metrics_collector
+        self.logger = get_logger()
+        self.alerts: Dict[str, Alert] = {}
+        self.health_checks: List[Callable] = []
+        
+        # Default alerts
+        self._setup_default_alerts()
+        
+        # Default health checks
+        self._setup_default_health_checks()
+    
+    def _setup_default_alerts(self):
+        """Setup default system alerts."""
+        default_alerts = [
+            Alert("high_cpu_usage", "cpu_usage", 80.0, "high"),
+            Alert("critical_cpu_usage", "cpu_usage", 95.0, "critical"),
+            Alert("high_memory_usage", "memory_usage", 85.0, "high"),
+            Alert("critical_memory_usage", "memory_usage", 95.0, "critical"),
+            Alert("low_disk_space", "disk_free", 1.0, "high"),  # Less than 1GB free
+            Alert("critical_disk_space", "disk_free", 0.1, "critical"),  # Less than 100MB free
+        ]
+        
+        for alert in default_alerts:
+            self.add_alert(alert)
+    
+    def _setup_default_health_checks(self):
+        """Setup default health checks."""
+        self.add_health_check(self._check_database_connectivity)
+        self.add_health_check(self._check_disk_space)
+        self.add_health_check(self._check_memory_usage)
+        self.add_health_check(self._check_cpu_usage)
+    
+    def add_alert(self, alert: Alert):
+        """Add a new alert."""
+        self.alerts[alert.name] = alert
+    
+    def add_health_check(self, check_func: Callable[[], HealthCheck]):
+        """Add a health check function."""
+        self.health_checks.append(check_func)
+    
+    def _check_database_connectivity(self) -> HealthCheck:
+        """Check database connectivity."""
+        try:
+            # This would be implemented based on your database setup
+            # For now, we'll assume it's healthy
+            return HealthCheck(
+                name="database_connectivity",
+                status="healthy",
+                message="Database connection is working",
+                details={"connection_time_ms": 5}
+            )
+        except Exception as e:
+            return HealthCheck(
+                name="database_connectivity",
+                status="critical",
+                message=f"Database connection failed: {str(e)}",
+                details={"error": str(e)}
+            )
+    
+    def _check_disk_space(self) -> HealthCheck:
+        """Check disk space."""
+        try:
+            disk_summary = self.metrics_collector.get_metric_summary("system.disk.free", hours=0)
+            if not disk_summary:
+                return HealthCheck(
+                    name="disk_space",
+                    status="warning",
+                    message="Disk space metrics not available"
+                )
+            
+            free_gb = disk_summary['latest']
+            if free_gb < 0.1:  # Less than 100MB
+                status = "critical"
+                message = f"Critical: Only {free_gb:.2f}GB disk space remaining"
+            elif free_gb < 1.0:  # Less than 1GB
+                status = "warning"
+                message = f"Warning: Only {free_gb:.2f}GB disk space remaining"
+            else:
+                status = "healthy"
+                message = f"Disk space OK: {free_gb:.2f}GB available"
+            
+            return HealthCheck(
+                name="disk_space",
+                status=status,
+                message=message,
+                details={"free_gb": free_gb}
+            )
+        except Exception as e:
+            return HealthCheck(
+                name="disk_space",
+                status="critical",
+                message=f"Disk space check failed: {str(e)}",
+                details={"error": str(e)}
+            )
+    
+    def _check_memory_usage(self) -> HealthCheck:
+        """Check memory usage."""
+        try:
+            memory_summary = self.metrics_collector.get_metric_summary("system.memory.usage", hours=0)
+            if not memory_summary:
+                return HealthCheck(
+                    name="memory_usage",
+                    status="warning",
+                    message="Memory usage metrics not available"
+                )
+            
+            usage_percent = memory_summary['latest']
+            if usage_percent > 95:
+                status = "critical"
+                message = f"Critical: Memory usage at {usage_percent:.1f}%"
+            elif usage_percent > 85:
+                status = "warning"
+                message = f"Warning: Memory usage at {usage_percent:.1f}%"
+            else:
+                status = "healthy"
+                message = f"Memory usage OK: {usage_percent:.1f}%"
+            
+            return HealthCheck(
+                name="memory_usage",
+                status=status,
+                message=message,
+                details={"usage_percent": usage_percent}
+            )
+        except Exception as e:
+            return HealthCheck(
+                name="memory_usage",
+                status="critical",
+                message=f"Memory usage check failed: {str(e)}",
+                details={"error": str(e)}
+            )
+    
+    def _check_cpu_usage(self) -> HealthCheck:
+        """Check CPU usage."""
+        try:
+            cpu_summary = self.metrics_collector.get_metric_summary("system.cpu.usage", hours=0)
+            if not cpu_summary:
+                return HealthCheck(
+                    name="cpu_usage",
+                    status="warning",
+                    message="CPU usage metrics not available"
+                )
+            
+            usage_percent = cpu_summary['latest']
+            if usage_percent > 95:
+                status = "critical"
+                message = f"Critical: CPU usage at {usage_percent:.1f}%"
+            elif usage_percent > 80:
+                status = "warning"
+                message = f"Warning: CPU usage at {usage_percent:.1f}%"
+            else:
+                status = "healthy"
+                message = f"CPU usage OK: {usage_percent:.1f}%"
+            
+            return HealthCheck(
+                name="cpu_usage",
+                status=status,
+                message=message,
+                details={"usage_percent": usage_percent}
+            )
+        except Exception as e:
+            return HealthCheck(
+                name="cpu_usage",
+                status="critical",
+                message=f"CPU usage check failed: {str(e)}",
+                details={"error": str(e)}
+            )
+    
+    def check_alerts(self) -> List[Dict[str, Any]]:
+        """Check all alerts and return triggered ones."""
+        triggered_alerts = []
+        
+        for alert_name, alert in self.alerts.items():
+            if not alert.enabled:
+                continue
+            
+            # Check cooldown
+            if alert.last_triggered:
+                last_triggered = datetime.fromisoformat(alert.last_triggered.replace('Z', '+00:00'))
+                if datetime.now(timezone.utc) - last_triggered < timedelta(minutes=alert.cooldown_minutes):
+                    continue
+            
+            # Check alert condition
+            if self._evaluate_alert(alert):
+                alert.last_triggered = datetime.now(timezone.utc).isoformat()
+                
+                alert_data = {
+                    'name': alert.name,
+                    'severity': alert.severity,
+                    'message': f"Alert triggered: {alert.name}",
+                    'threshold': alert.threshold,
+                    'timestamp': alert.last_triggered,
+                    'details': {
+                        'condition': alert.condition,
+                        'threshold': alert.threshold
+                    }
+                }
+                
+                triggered_alerts.append(alert_data)
+                
+                # Log the alert
+                self.logger.log_event(
+                    LogLevel.WARNING if alert.severity in ['low', 'medium'] else LogLevel.ERROR,
+                    EventType.SYSTEM_ERROR,
+                    f"Alert triggered: {alert.name}",
+                    error_code=f"ALERT_{alert.name.upper()}",
+                    metadata=alert_data
+                )
+        
+        return triggered_alerts
+    
+    def _evaluate_alert(self, alert: Alert) -> bool:
+        """Evaluate if an alert condition is met."""
+        try:
+            if alert.condition == "cpu_usage":
+                summary = self.metrics_collector.get_metric_summary("system.cpu.usage", hours=0)
+                if summary and summary['latest'] > alert.threshold:
+                    return True
+            
+            elif alert.condition == "memory_usage":
+                summary = self.metrics_collector.get_metric_summary("system.memory.usage", hours=0)
+                if summary and summary['latest'] > alert.threshold:
+                    return True
+            
+            elif alert.condition == "disk_free":
+                summary = self.metrics_collector.get_metric_summary("system.disk.free", hours=0)
+                if summary and summary['latest'] < alert.threshold:
+                    return True
+            
+        except Exception as e:
+            self.logger.log_event(
+                LogLevel.ERROR,
+                EventType.SYSTEM_ERROR,
+                f"Error evaluating alert {alert.name}: {str(e)}",
+                error_code="ALERT_EVALUATION_ERROR"
+            )
+        
+        return False
+    
+    def run_health_checks(self) -> List[HealthCheck]:
+        """Run all health checks."""
+        health_checks = []
+        
+        for check_func in self.health_checks:
+            try:
+                health_check = check_func()
+                health_checks.append(health_check)
+            except Exception as e:
+                health_check = HealthCheck(
+                    name=check_func.__name__,
+                    status="critical",
+                    message=f"Health check failed: {str(e)}",
+                    details={"error": str(e)}
+                )
+                health_checks.append(health_check)
+        
+        return health_checks
+    
+    def get_system_status(self) -> Dict[str, Any]:
+        """Get overall system status."""
+        health_checks = self.run_health_checks()
+        triggered_alerts = self.check_alerts()
+        
+        # Determine overall status
+        critical_issues = [h for h in health_checks if h.status == "critical"]
+        warning_issues = [h for h in health_checks if h.status == "warning"]
+        critical_alerts = [a for a in triggered_alerts if a['severity'] == 'critical']
+        
+        if critical_issues or critical_alerts:
+            overall_status = "critical"
+        elif warning_issues or triggered_alerts:
+            overall_status = "warning"
+        else:
+            overall_status = "healthy"
+        
+        return {
+            'status': overall_status,
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'health_checks': [asdict(h) for h in health_checks],
+            'alerts': triggered_alerts,
+            'summary': {
+                'total_checks': len(health_checks),
+                'healthy_checks': len([h for h in health_checks if h.status == "healthy"]),
+                'warning_checks': len(warning_issues),
+                'critical_checks': len(critical_issues),
+                'active_alerts': len(triggered_alerts)
+            }
+        }
+
+
+# Global instances
+metrics_collector = MetricsCollector()
+health_monitor = HealthMonitor(metrics_collector)
+
+
+def get_metrics_collector() -> MetricsCollector:
+    """Get the global metrics collector instance."""
+    return metrics_collector
+
+
+def get_health_monitor() -> HealthMonitor:
+    """Get the global health monitor instance."""
+    return health_monitor
+```
+
+Построчное объяснение (максимально подробно):
+L1: Начало многострочного докстринга модуля. Он описывает назначение файла и будет доступен через `__doc__`.
+L2: Текст докстринга уточняет, что модуль отвечает за мониторинг и сбор метрик для SAST‑сканера. Это общий контекст файла.
+L3: Здесь докстринг уточняет функционал: мониторинг здоровья, метрики производительности и алерты. Это перечисление ключевых возможностей.
+L4: Закрытие докстринга тройными кавычками. Описание модуля завершено.
+L5: Пустая строка отделяет докстринг от импортов. Это стандартное форматирование.
+L6: `import time` подключает модуль времени. Он используется для задержек в фоне и периодического сбора метрик.
+L7: `import psutil` подключает библиотеку для чтения системных метрик (CPU, память, диск). Это ключевой источник данных.
+L8: `import threading` подключает поддержку потоков. Нужен для фонового сбора метрик.
+L9: `from typing import Dict, List, Any, Optional, Callable` импортирует типы для аннотаций, чтобы описывать структуру данных и сигнатуры функций.
+L10: `from datetime import datetime, timezone, timedelta` импортирует классы для работы со временем, UTC и интервалами, используемыми в мониторинге и алертах.
+L11: `from dataclasses import dataclass, asdict` подключает `@dataclass` и `asdict` для удобного хранения и сериализации структур.
+L12: `from collections import defaultdict, deque` импортирует контейнеры: `defaultdict` для автосоздания коллекций и `deque` для ограниченной истории метрик.
+L13: `import json` подключает модуль JSON. В этом файле он не используется напрямую, но может пригодиться для экспорта/логирования.
+L14: Пустая строка отделяет стандартные импорты от импортов проекта.
+L15: `from .logging import get_logger, LogLevel, EventType` импортирует логгер и перечисления уровней/типов событий для единого формата логов.
+L16: Пустая строка разделяет импорты и декларации классов.
+L17: Пустая строка — дополнительный визуальный отступ перед dataclass.
+L18: `@dataclass` включает автоматическую генерацию `__init__`, `__repr__` и других методов для класса метрики.
+L19: `class SystemMetric:` объявляет класс‑контейнер для одной точки метрики системы.
+L20: Докстринг объясняет, что это объект «data point» для системной метрики.
+L21: `timestamp: str` поле времени измерения в виде строки (обычно ISO‑формат).
+L22: `metric_name: str` поле имени метрики (например, `system.cpu.usage`).
+L23: `value: float` поле численного значения метрики.
+L24: `unit: str` поле единиц измерения (percent/GB/MB и т.п.).
+L25: `tags: Optional[Dict[str, str]] = None` опциональные теги для доп. контекста метрики.
+L26: Пустая строка отделяет поля класса от метода пост‑инициализации.
+L27: `def __post_init__(self):` метод dataclass, вызываемый сразу после `__init__`, для дополнительной инициализации.
+L28: `if self.timestamp is None:` проверка, задано ли время. Позволяет автоматически выставить текущий момент.
+L29: `self.timestamp = datetime.now(timezone.utc).isoformat()` устанавливает timestamp в UTC в ISO‑формате.
+L30: Пустая строка разделяет классы.
+L31: Пустая строка — дополнительный визуальный отступ.
+L32: `@dataclass` включает автоматическую генерацию методов для класса результата health‑check.
+L33: `class HealthCheck:` объявляет класс результата проверки здоровья.
+L34: Докстринг объясняет, что это результат health‑check.
+L35: `name: str` имя проверки (например, `cpu_usage`).
+L36: `status: str  # 'healthy', 'warning', 'critical'` строковый статус проверки; комментарий фиксирует допустимые значения.
+L37: `message: str` человекочитаемое сообщение о состоянии.
+L38: `timestamp: str` время выполнения проверки.
+L39: `details: Optional[Dict[str, Any]] = None` дополнительные детали/параметры проверки.
+L40: Пустая строка отделяет поля класса от метода пост‑инициализации.
+L41: `def __post_init__(self):` метод post‑init для установки времени, если не задано.
+L42: `if self.timestamp is None:` проверяет отсутствие timestamp.
+L43: `self.timestamp = datetime.now(timezone.utc).isoformat()` задаёт текущее UTC‑время.
+L44: Пустая строка разделяет классы.
+L45: Пустая строка — дополнительный визуальный отступ.
+L46: `@dataclass` включает dataclass‑генерацию для класса Alert.
+L47: `class Alert:` объявляет класс описания алерта (условие, порог, серьёзность).
+L48: Докстринг поясняет, что это определение алерта.
+L49: `name: str` имя алерта, используемое как идентификатор.
+L50: `condition: str` строковый код условия (cpu_usage, memory_usage, disk_free и т.п.).
+L51: `threshold: float` порог, с которым сравнивается метрика.
+L52: `severity: str  # 'low', 'medium', 'high', 'critical'` степень серьёзности алерта.
+L53: `enabled: bool = True` флаг включения/выключения алерта.
+L54: `cooldown_minutes: int = 5` время «тишины» между срабатываниями, чтобы не спамить.
+L55: `last_triggered: Optional[str] = None` хранит время последнего срабатывания, если было.
+L56: Пустая строка отделяет объявления классов от следующего блока.
+L57: Пустая строка — дополнительный разделитель.
+L58: `class MetricsCollector:` объявляет класс сбора метрик.
+L59: Докстринг сообщает, что класс собирает и хранит системные метрики.
+L60: Пустая строка отделяет докстринг от методов класса.
+L61: `def __init__(self, max_metrics: int = 10000):` конструктор с лимитом на число точек метрик.
+L62: `self.max_metrics = max_metrics` сохраняет лимит в объекте.
+L63: `self.metrics: Dict[str, deque] = defaultdict(lambda: deque(maxlen=max_metrics))` создаёт словарь метрик, где каждая метрика хранится в `deque` фиксированного размера.
+L64: `self.logger = get_logger()` получает логгер для записи ошибок сбора метрик.
+L65: `self._lock = threading.Lock()` создаёт lock для потокобезопасной работы с `self.metrics`.
+L66: Пустая строка отделяет инициализацию полей от запуска фонового сбора.
+L67: Комментарий поясняет, что ниже запускается фоновый сбор метрик.
+L68: `self._running = True` флаг, управляющий работой фонового потока.
+L69: `self._collection_thread = threading.Thread(target=self._collect_metrics, daemon=True)` создаёт поток, который будет выполнять `_collect_metrics` в фоне.
+L70: `self._collection_thread.start()` запускает поток сбора.
+L71: Пустая строка отделяет конструктор от следующего метода.
+L72: `def _collect_metrics(self):` объявляет метод фонового сбора метрик.
+L73: Докстринг поясняет, что это фоновый поток сбора.
+L74: `while self._running:` цикл, выполняющийся пока включён флаг `_running`.
+L75: `try:` блок для безопасного выполнения сбора с перехватом ошибок.
+L76: `self._collect_system_metrics()` вызывает метод сбора системных метрик за один цикл.
+L77: `time.sleep(10)  # Collect every 10 seconds` задержка между циклами, задаёт период 10 секунд.
+L78: `except Exception as e:` перехват любых ошибок в цикле сбора.
+L79: `self.logger.log_event(` начало логирования ошибки сбора.
+L80: `LogLevel.ERROR,` уровень логирования ошибки.
+L81: `EventType.SYSTEM_ERROR,` тип события для системной ошибки.
+L82: `f"Error collecting metrics: {str(e)}",` текст сообщения с ошибкой.
+L83: `error_code="METRICS_COLLECTION_ERROR"` код ошибки для унифицированного логирования.
+L84: `)` завершает вызов логирования.
+L85: `time.sleep(30)  # Wait longer on error` более длинная задержка после ошибки, чтобы не спамить лог.
+L86: Пустая строка отделяет метод цикла от следующего метода.
+L87: `def _collect_system_metrics(self):` метод сбора конкретных системных метрик.
+L88: Докстринг поясняет, что собираются системные метрики.
+L89: `try:` блок для безопасного сбора метрик.
+L90: Комментарий обозначает блок CPU‑метрик.
+L91: `cpu_percent = psutil.cpu_percent(interval=1)` измеряет загрузку CPU за 1 секунду.
+L92: `self.add_metric("system.cpu.usage", cpu_percent, "percent")` сохраняет метрику CPU через общий метод.
+L93: Пустая строка отделяет CPU‑метрики от памяти.
+L94: Комментарий обозначает блок метрик памяти.
+L95: `memory = psutil.virtual_memory()` получает структуру с данными о памяти.
+L96: `self.add_metric("system.memory.usage", memory.percent, "percent")` записывает процент использования памяти.
+L97: `self.add_metric("system.memory.available", memory.available / (1024**3), "GB")` записывает доступную память в гигабайтах.
+L98: `self.add_metric("system.memory.used", memory.used / (1024**3), "GB")` записывает использованную память в гигабайтах.
+L99: Пустая строка отделяет память от диска.
+L100: Комментарий обозначает блок метрик диска.
+L101: `disk = psutil.disk_usage('/')` получает данные о диске корневой файловой системы.
+L102: `self.add_metric("system.disk.usage", (disk.used / disk.total) * 100, "percent")` вычисляет и сохраняет процент использования диска.
+L103: `self.add_metric("system.disk.free", disk.free / (1024**3), "GB")` сохраняет свободное место на диске в ГБ.
+L104: Пустая строка отделяет диск от метрик процесса.
+L105: Комментарий обозначает блок метрик процесса.
+L106: `process = psutil.Process()` создаёт объект текущего процесса.
+L107: `self.add_metric("process.cpu.usage", process.cpu_percent(), "percent")` сохраняет CPU‑использование процесса.
+L108: `self.add_metric("process.memory.usage", process.memory_info().rss / (1024**2), "MB")` сохраняет RSS‑память процесса в МБ.
+L109: `self.add_metric("process.threads", process.num_threads(), "count")` сохраняет количество потоков процесса.
+L110: Пустая строка отделяет процесс от сетевых метрик.
+L111: Комментарий поясняет, что далее пытаются собрать сетевые метрики, если доступны.
+L112: `try:` начинает блок безопасного получения сетевых данных.
+L113: `net_io = psutil.net_io_counters()` получает статистику ввода‑вывода сети.
+L114: `self.add_metric("system.network.bytes_sent", net_io.bytes_sent / (1024**2), "MB")` записывает объём отправленных байтов в МБ.
+L115: `self.add_metric("system.network.bytes_recv", net_io.bytes_recv / (1024**2), "MB")` записывает объём полученных байтов в МБ.
+L116: `except (AttributeError, OSError):` перехватывает ошибки, если сетевые метрики недоступны.
+L117: `pass  # Network metrics not available` ничего не делает, если сеть недоступна.
+L118: Пустая строка отделяет сетевой блок от обработчика ошибок верхнего уровня.
+L119: `except Exception as e:` перехватывает любые ошибки сбора системных метрик.
+L120: `self.logger.log_event(` начинает логирование ошибки сбора.
+L121: `LogLevel.ERROR,` уровень логирования ошибки.
+L122: `EventType.SYSTEM_ERROR,` тип события — системная ошибка.
+L123: `f"Error collecting system metrics: {str(e)}",` сообщение об ошибке с деталями.
+L124: `error_code="SYSTEM_METRICS_ERROR"` код ошибки для централизованного анализа.
+L125: `)` завершает вызов логирования.
+L126: Пустая строка отделяет метод сбора от метода добавления метрик.
+L127: `def add_metric(self, name: str, value: float, unit: str, tags: Optional[Dict[str, str]] = None):` объявляет метод добавления одной метрики в хранилище.
+L128: Докстринг сообщает, что метод добавляет точку данных метрики.
+L129: `metric = SystemMetric(` создаёт объект `SystemMetric` для хранения данных.
+L130: `timestamp=datetime.now(timezone.utc).isoformat(),` устанавливает текущее время в UTC.
+L131: `metric_name=name,` записывает имя метрики.
+L132: `value=value,` записывает числовое значение.
+L133: `unit=unit,` записывает единицу измерения.
+L134: `tags=tags` записывает теги, если они переданы.
+L135: `)` завершает создание `SystemMetric`.
+L136: Пустая строка отделяет создание объекта от добавления в хранилище.
+L137: `with self._lock:` блокирует доступ, чтобы операции были потокобезопасными.
+L138: `self.metrics[name].append(metric)` добавляет метрику в `deque` соответствующего имени.
+L139: Пустая строка отделяет метод добавления от метода получения метрики.
+L140: `def get_metric(self, name: str, limit: int = 100) -> List[Dict[str, Any]]:` объявляет метод получения истории метрики.
+L141: Докстринг описывает, что возвращаются точки метрики.
+L142: `with self._lock:` блокирует доступ для безопасного чтения.
+L143: `if name not in self.metrics:` проверяет, существует ли метрика.
+L144: `return []` возвращает пустой список, если метрика неизвестна.
+L145: Пустая строка отделяет проверку от формирования результата.
+L146: `metrics = list(self.metrics[name])[-limit:]` берёт последние `limit` значений метрики.
+L147: `return [asdict(m) for m in metrics]` преобразует объекты dataclass в словари и возвращает список.
+L148: Пустая строка отделяет метод получения от метода summary.
+L149: `def get_metric_summary(self, name: str, hours: int = 1) -> Optional[Dict[str, Any]]:` объявляет метод расчёта краткой сводки метрики.
+L150: Докстринг объясняет, что сводка строится за последние N часов.
+L151: `with self._lock:` блокирует доступ к метрикам.
+L152: `if name not in self.metrics:` проверяет наличие метрики.
+L153: `return None` возвращает `None`, если метрика не найдена.
+L154: Пустая строка отделяет проверку от расчёта диапазона.
+L155: `cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)` вычисляет момент времени, после которого считаются данные.
+L156: `recent_metrics = [` начинает список последних метрик, удовлетворяющих диапазону.
+L157: `m for m in self.metrics[name]` перебирает все точки метрики.
+L158: `if datetime.fromisoformat(m.timestamp.replace('Z', '+00:00')) > cutoff_time` фильтрует только свежие точки (с учётом UTC).
+L159: `]` закрывает список отфильтрованных метрик.
+L160: Пустая строка отделяет фильтрацию от проверки пустоты.
+L161: `if not recent_metrics:` проверяет, есть ли данные за период.
+L162: `return None` возвращает `None`, если данных нет.
+L163: Пустая строка отделяет проверку от вычисления статистик.
+L164: `values = [m.value for m in recent_metrics]` извлекает список значений метрик для расчётов.
+L165: Пустая строка отделяет подготовку значений от формирования summary.
+L166: `return {` начинает словарь сводки.
+L167: `'metric_name': name,` записывает имя метрики.
+L168: `'count': len(values),` количество точек в диапазоне.
+L169: `'min': min(values),` минимальное значение.
+L170: `'max': max(values),` максимальное значение.
+L171: `'avg': sum(values) / len(values),` среднее значение.
+L172: `'latest': values[-1],` последнее значение в списке (самое свежее среди отобранных).
+L173: `'unit': recent_metrics[0].unit,` единица измерения берётся из первой точки.
+L174: `'time_range_hours': hours` фиксирует длительность окна в часах.
+L175: `}` завершает словарь сводки.
+L176: Пустая строка отделяет метод summary от метода общей сводки.
+L177: `def get_all_metrics_summary(self, hours: int = 1) -> Dict[str, Dict[str, Any]]:` объявляет метод сводки по всем метрикам.
+L178: Докстринг поясняет, что возвращается summary всех метрик.
+L179: `summaries = {}` создаёт пустой словарь для результатов.
+L180: Пустая строка отделяет инициализацию от работы под lock.
+L181: `with self._lock:` блокирует доступ для безопасного чтения.
+L182: `for metric_name in self.metrics.keys():` перебирает имена всех метрик.
+L183: `summary = self.get_metric_summary(metric_name, hours)` получает summary для каждой метрики.
+L184: `if summary:` проверяет, что summary не пустой.
+L185: `summaries[metric_name] = summary` сохраняет сводку в результирующий словарь.
+L186: Пустая строка отделяет цикл от возврата.
+L187: `return summaries` возвращает словарь сводок.
+L188: Пустая строка отделяет метод от `stop`.
+L189: `def stop(self):` объявляет метод остановки коллектора.
+L190: Докстринг сообщает, что останавливает сборщик метрик.
+L191: `self._running = False` выключает цикл фонового сбора.
+L192: `if self._collection_thread.is_alive():` проверяет, жив ли поток.
+L193: `self._collection_thread.join(timeout=5)` ждёт завершения потока до 5 секунд.
+L194: Пустая строка отделяет класс `MetricsCollector` от следующего класса.
+L195: Пустая строка — дополнительный визуальный отступ.
+L196: `class HealthMonitor:` объявляет класс мониторинга здоровья и генерации алертов.
+L197: Докстринг поясняет назначение класса.
+L198: Пустая строка отделяет докстринг от методов.
+L199: `def __init__(self, metrics_collector: MetricsCollector):` конструктор принимает экземпляр `MetricsCollector` для доступа к метрикам.
+L200: `self.metrics_collector = metrics_collector` сохраняет ссылку на коллектор.
+L201: `self.logger = get_logger()` получает логгер.
+L202: `self.alerts: Dict[str, Alert] = {}` инициализирует словарь алертов по имени.
+L203: `self.health_checks: List[Callable] = []` инициализирует список функций health‑check.
+L204: Пустая строка отделяет поля от настройки дефолтов.
+L205: Комментарий обозначает настройку дефолтных алертов.
+L206: `self._setup_default_alerts()` вызывает метод создания алертов по умолчанию.
+L207: Пустая строка отделяет алерты от health‑checks.
+L208: Комментарий обозначает настройку дефолтных проверок здоровья.
+L209: `self._setup_default_health_checks()` добавляет стандартные health‑checks.
+L210: Пустая строка отделяет конструктор от следующего метода.
+L211: `def _setup_default_alerts(self):` объявляет метод подготовки дефолтных алертов.
+L212: Докстринг поясняет назначение метода.
+L213: `default_alerts = [` начинает список стандартных алертов.
+L214: `Alert("high_cpu_usage", "cpu_usage", 80.0, "high"),` алерт высокого CPU > 80%.
+L215: `Alert("critical_cpu_usage", "cpu_usage", 95.0, "critical"),` критический CPU > 95%.
+L216: `Alert("high_memory_usage", "memory_usage", 85.0, "high"),` высокий уровень памяти > 85%.
+L217: `Alert("critical_memory_usage", "memory_usage", 95.0, "critical"),` критический уровень памяти > 95%.
+L218: `Alert("low_disk_space", "disk_free", 1.0, "high"),  # Less than 1GB free` алерт на низкое свободное место (меньше 1 ГБ).
+L219: `Alert("critical_disk_space", "disk_free", 0.1, "critical"),  # Less than 100MB free` критический алерт (меньше 100 МБ).
+L220: `]` закрывает список дефолтных алертов.
+L221: Пустая строка отделяет список от добавления.
+L222: `for alert in default_alerts:` перебирает дефолтные алерты.
+L223: `self.add_alert(alert)` регистрирует каждый алерт в словаре.
+L224: Пустая строка отделяет метод алертов от метода health‑checks.
+L225: `def _setup_default_health_checks(self):` объявляет метод настройки стандартных проверок.
+L226: Докстринг сообщает, что добавляются дефолтные проверки здоровья.
+L227: `self.add_health_check(self._check_database_connectivity)` добавляет проверку доступности базы.
+L228: `self.add_health_check(self._check_disk_space)` добавляет проверку диска.
+L229: `self.add_health_check(self._check_memory_usage)` добавляет проверку памяти.
+L230: `self.add_health_check(self._check_cpu_usage)` добавляет проверку CPU.
+L231: Пустая строка отделяет метод от следующего.
+L232: `def add_alert(self, alert: Alert):` объявляет метод добавления алерта.
+L233: Докстринг поясняет, что метод добавляет новый алерт.
+L234: `self.alerts[alert.name] = alert` сохраняет алерт в словаре по имени.
+L235: Пустая строка отделяет методы.
+L236: `def add_health_check(self, check_func: Callable[[], HealthCheck]):` объявляет метод добавления функции health‑check.
+L237: Докстринг поясняет назначение.
+L238: `self.health_checks.append(check_func)` добавляет функцию в список проверок.
+L239: Пустая строка отделяет методы.
+L240: `def _check_database_connectivity(self) -> HealthCheck:` объявляет проверку доступности базы данных.
+L241: Докстринг сообщает, что это проверка подключения к БД.
+L242: `try:` запускает блок, где будет выполняться проверка.
+L243: Комментарий поясняет, что реальная проверка должна зависеть от конкретной БД.
+L244: Комментарий указывает, что пока считается, что база доступна.
+L245: `return HealthCheck(` начинает формирование успешного результата.
+L246: `name="database_connectivity",` задаёт имя проверки.
+L247: `status="healthy",` фиксирует статус как «здоровый».
+L248: `message="Database connection is working",` человекочитаемое сообщение.
+L249: `details={"connection_time_ms": 5}` пример дополнительных деталей (время ответа).
+L250: `)` завершает создание `HealthCheck`.
+L251: `except Exception as e:` перехватывает ошибки подключения.
+L252: `return HealthCheck(` возвращает критический статус при ошибке.
+L253: `name="database_connectivity",` имя проверки.
+L254: `status="critical",` статус «критический».
+L255: `message=f"Database connection failed: {str(e)}",` сообщение с текстом ошибки.
+L256: `details={"error": str(e)}` дополнительные детали об ошибке.
+L257: `)` завершает создание объекта результата.
+L258: Пустая строка отделяет проверку БД от проверки диска.
+L259: `def _check_disk_space(self) -> HealthCheck:` объявляет проверку свободного места на диске.
+L260: Докстринг описывает, что проверяется дисковое пространство.
+L261: `try:` блок безопасного выполнения.
+L262: `disk_summary = self.metrics_collector.get_metric_summary("system.disk.free", hours=0)` получает последнюю метрику свободного места.
+L263: `if not disk_summary:` проверяет, есть ли данные.
+L264: `return HealthCheck(` возвращает предупреждение при отсутствии метрик.
+L265: `name="disk_space",` имя проверки.
+L266: `status="warning",` статус «warning».
+L267: `message="Disk space metrics not available"` сообщение о недоступности метрик.
+L268: `)` закрывает создание HealthCheck.
+L269: Пустая строка отделяет отсутствие данных от расчёта порогов.
+L270: `free_gb = disk_summary['latest']` берёт последнее значение свободного места.
+L271: `if free_gb < 0.1:  # Less than 100MB` условие критического уровня (меньше 0.1 ГБ).
+L272: `status = "critical"` задаёт критический статус.
+L273: `message = f"Critical: Only {free_gb:.2f}GB disk space remaining"` формирует критическое сообщение.
+L274: `elif free_gb < 1.0:  # Less than 1GB` условие предупреждения (меньше 1 ГБ).
+L275: `status = "warning"` задаёт статус предупреждения.
+L276: `message = f"Warning: Only {free_gb:.2f}GB disk space remaining"` формирует предупреждение.
+L277: `else:` ветка, если свободного места достаточно.
+L278: `status = "healthy"` статус «healthy».
+L279: `message = f"Disk space OK: {free_gb:.2f}GB available"` сообщение об OK‑состоянии.
+L280: Пустая строка отделяет расчёт статуса от возврата результата.
+L281: `return HealthCheck(` создаёт объект HealthCheck с вычисленным статусом.
+L282: `name="disk_space",` имя проверки.
+L283: `status=status,` статус из вычислений.
+L284: `message=message,` сообщение из вычислений.
+L285: `details={"free_gb": free_gb}` сохраняет свободное место в деталях.
+L286: `)` завершает создание HealthCheck.
+L287: `except Exception as e:` перехватывает ошибки проверки диска.
+L288: `return HealthCheck(` возвращает критический результат при ошибке.
+L289: `name="disk_space",` имя проверки.
+L290: `status="critical",` критический статус.
+L291: `message=f"Disk space check failed: {str(e)}",` сообщение с ошибкой.
+L292: `details={"error": str(e)}` детали ошибки.
+L293: `)` закрывает создание результата.
+L294: Пустая строка отделяет проверку диска от проверки памяти.
+L295: `def _check_memory_usage(self) -> HealthCheck:` объявляет проверку использования памяти.
+L296: Докстринг поясняет назначение проверки.
+L297: `try:` безопасный блок выполнения.
+L298: `memory_summary = self.metrics_collector.get_metric_summary("system.memory.usage", hours=0)` получает данные по памяти.
+L299: `if not memory_summary:` проверка наличия данных.
+L300: `return HealthCheck(` возвращает предупреждение при отсутствии метрик.
+L301: `name="memory_usage",` имя проверки.
+L302: `status="warning",` статус предупреждения.
+L303: `message="Memory usage metrics not available"` сообщение об отсутствии метрик.
+L304: `)` завершает создание результата.
+L305: Пустая строка отделяет ветку отсутствия данных от расчёта порогов.
+L306: `usage_percent = memory_summary['latest']` берёт последний процент использования памяти.
+L307: `if usage_percent > 95:` условие критической нагрузки памяти.
+L308: `status = "critical"` устанавливает критический статус.
+L309: `message = f"Critical: Memory usage at {usage_percent:.1f}%"` формирует критическое сообщение.
+L310: `elif usage_percent > 85:` условие предупреждения.
+L311: `status = "warning"` статус предупреждения.
+L312: `message = f"Warning: Memory usage at {usage_percent:.1f}%"` текст предупреждения.
+L313: `else:` ветка нормального состояния.
+L314: `status = "healthy"` статус «healthy».
+L315: `message = f"Memory usage OK: {usage_percent:.1f}%"` сообщение о норме.
+L316: Пустая строка отделяет расчёт от возврата результата.
+L317: `return HealthCheck(` создаёт HealthCheck с вычисленными значениями.
+L318: `name="memory_usage",` имя проверки.
+L319: `status=status,` вычисленный статус.
+L320: `message=message,` вычисленное сообщение.
+L321: `details={"usage_percent": usage_percent}` детали с процентом использования.
+L322: `)` завершает создание объекта.
+L323: `except Exception as e:` обработка ошибок проверки памяти.
+L324: `return HealthCheck(` возвращает критический результат при ошибке.
+L325: `name="memory_usage",` имя проверки.
+L326: `status="critical",` критический статус.
+L327: `message=f"Memory usage check failed: {str(e)}",` сообщение с ошибкой.
+L328: `details={"error": str(e)}` детали ошибки.
+L329: `)` завершает создание результата.
+L330: Пустая строка отделяет проверку памяти от проверки CPU.
+L331: `def _check_cpu_usage(self) -> HealthCheck:` объявляет проверку загрузки CPU.
+L332: Докстринг поясняет назначение.
+L333: `try:` начало безопасного блока.
+L334: `cpu_summary = self.metrics_collector.get_metric_summary("system.cpu.usage", hours=0)` получает метрику CPU.
+L335: `if not cpu_summary:` проверяет наличие метрик.
+L336: `return HealthCheck(` возвращает предупреждение при отсутствии данных.
+L337: `name="cpu_usage",` имя проверки.
+L338: `status="warning",` статус предупреждения.
+L339: `message="CPU usage metrics not available"` сообщение об отсутствии данных.
+L340: `)` завершает создание результата.
+L341: Пустая строка отделяет ветку отсутствия данных от расчётов.
+L342: `usage_percent = cpu_summary['latest']` берёт последний процент CPU.
+L343: `if usage_percent > 95:` критический порог CPU.
+L344: `status = "critical"` задаёт критический статус.
+L345: `message = f"Critical: CPU usage at {usage_percent:.1f}%"` критическое сообщение.
+L346: `elif usage_percent > 80:` порог предупреждения.
+L347: `status = "warning"` статус предупреждения.
+L348: `message = f"Warning: CPU usage at {usage_percent:.1f}%"` сообщение предупреждения.
+L349: `else:` ветка нормального состояния.
+L350: `status = "healthy"` статус «healthy».
+L351: `message = f"CPU usage OK: {usage_percent:.1f}%"` сообщение о норме.
+L352: Пустая строка отделяет расчёты от возврата.
+L353: `return HealthCheck(` создаёт объект HealthCheck.
+L354: `name="cpu_usage",` имя проверки.
+L355: `status=status,` вычисленный статус.
+L356: `message=message,` вычисленное сообщение.
+L357: `details={"usage_percent": usage_percent}` детали с процентом CPU.
+L358: `)` завершает создание результата.
+L359: `except Exception as e:` обработка ошибок проверки CPU.
+L360: `return HealthCheck(` возвращает критический статус при ошибке.
+L361: `name="cpu_usage",` имя проверки.
+L362: `status="critical",` критический статус.
+L363: `message=f"CPU usage check failed: {str(e)}",` сообщение об ошибке.
+L364: `details={"error": str(e)}` детали ошибки.
+L365: `)` завершает создание результата.
+L366: Пустая строка отделяет проверки от логики алертов.
+L367: `def check_alerts(self) -> List[Dict[str, Any]]:` объявляет метод проверки алертов.
+L368: Докстринг поясняет, что возвращаются сработавшие алерты.
+L369: `triggered_alerts = []` создаёт список для алертов, которые сработали.
+L370: Пустая строка отделяет инициализацию от цикла.
+L371: `for alert_name, alert in self.alerts.items():` перебирает все зарегистрированные алерты.
+L372: `if not alert.enabled:` пропускает выключенные алерты.
+L373: `continue` переходит к следующему алерту.
+L374: Пустая строка отделяет проверку включённости от контроля cooldown.
+L375: Комментарий обозначает проверку времени «cooldown».
+L376: `if alert.last_triggered:` проверяет, был ли алерт уже срабатывал.
+L377: `last_triggered = datetime.fromisoformat(alert.last_triggered.replace('Z', '+00:00'))` парсит время последнего срабатывания.
+L378: `if datetime.now(timezone.utc) - last_triggered < timedelta(minutes=alert.cooldown_minutes):` проверяет, прошло ли достаточно времени.
+L379: `continue` пропускает алерт, если cooldown ещё не закончился.
+L380: Пустая строка отделяет cooldown от проверки условия.
+L381: Комментарий обозначает проверку условия алерта.
+L382: `if self._evaluate_alert(alert):` вызывает метод оценки условия; если условие выполнено — срабатывание.
+L383: `alert.last_triggered = datetime.now(timezone.utc).isoformat()` записывает время срабатывания.
+L384: Пустая строка отделяет отметку времени от формирования данных.
+L385: `alert_data = {` начинает формирование словаря данных алерта.
+L386: `'name': alert.name,` имя алерта.
+L387: `'severity': alert.severity,` уровень серьёзности.
+L388: `'message': f"Alert triggered: {alert.name}",` сообщение о срабатывании.
+L389: `'threshold': alert.threshold,` порог, который вызвал алерт.
+L390: `'timestamp': alert.last_triggered,` время срабатывания.
+L391: `'details': {` вложенные детали алерта.
+L392: `'condition': alert.condition,` условие, по которому алерт проверялся.
+L393: `'threshold': alert.threshold` порог в деталях.
+L394: `}` закрывает словарь `details`.
+L395: `}` закрывает словарь `alert_data`.
+L396: Пустая строка отделяет формирование данных от добавления в список.
+L397: `triggered_alerts.append(alert_data)` добавляет данные алерта в список срабатываний.
+L398: Пустая строка отделяет добавление от логирования.
+L399: Комментарий обозначает логирование сработавшего алерта.
+L400: `self.logger.log_event(` начинает запись события в лог.
+L401: `LogLevel.WARNING if alert.severity in ['low', 'medium'] else LogLevel.ERROR,` выбирает уровень лога в зависимости от серьёзности.
+L402: `EventType.SYSTEM_ERROR,` тип события (системная ошибка/алерт).
+L403: `f"Alert triggered: {alert.name}",` сообщение о срабатывании алерта.
+L404: `error_code=f"ALERT_{alert.name.upper()}",` код ошибки/алерта, построенный из имени.
+L405: `metadata=alert_data` добавляет детали алерта в метаданные.
+L406: `)` завершает логирование.
+L407: Пустая строка отделяет обработку алертов от возврата.
+L408: `return triggered_alerts` возвращает список всех сработавших алертов.
+L409: Пустая строка отделяет методы.
+L410: `def _evaluate_alert(self, alert: Alert) -> bool:` объявляет метод проверки условия алерта.
+L411: Докстринг поясняет, что метод возвращает True/False, выполнено ли условие.
+L412: `try:` защищает оценку алерта от ошибок.
+L413: `if alert.condition == "cpu_usage":` проверяет условие CPU.
+L414: `summary = self.metrics_collector.get_metric_summary("system.cpu.usage", hours=0)` получает текущую метрику CPU.
+L415: `if summary and summary['latest'] > alert.threshold:` сравнивает значение с порогом.
+L416: `return True` возвращает срабатывание, если условие выполняется.
+L417: Пустая строка отделяет следующую ветку условия.
+L418: `elif alert.condition == "memory_usage":` проверяет условие памяти.
+L419: `summary = self.metrics_collector.get_metric_summary("system.memory.usage", hours=0)` получает метрику памяти.
+L420: `if summary and summary['latest'] > alert.threshold:` сравнивает с порогом.
+L421: `return True` возвращает True, если порог превышен.
+L422: Пустая строка отделяет следующую ветку.
+L423: `elif alert.condition == "disk_free":` проверяет условие свободного места на диске.
+L424: `summary = self.metrics_collector.get_metric_summary("system.disk.free", hours=0)` получает метрику свободного места.
+L425: `if summary and summary['latest'] < alert.threshold:` срабатывание, если свободного места меньше порога.
+L426: `return True` возвращает True при срабатывании.
+L427: Пустая строка отделяет обработку условий от обработчика ошибок.
+L428: `except Exception as e:` перехватывает ошибки при оценке условия.
+L429: `self.logger.log_event(` начинает логирование ошибки оценки алерта.
+L430: `LogLevel.ERROR,` уровень ошибки.
+L431: `EventType.SYSTEM_ERROR,` тип события.
+L432: `f"Error evaluating alert {alert.name}: {str(e)}",` сообщение с именем алерта и ошибкой.
+L433: `error_code="ALERT_EVALUATION_ERROR"` код ошибки оценки.
+L434: `)` завершает логирование.
+L435: Пустая строка отделяет блок ошибки от возврата.
+L436: `return False` возвращает False, если условие не выполнено или случилась ошибка.
+L437: Пустая строка отделяет методы.
+L438: `def run_health_checks(self) -> List[HealthCheck]:` объявляет метод запуска всех health‑checks.
+L439: Докстринг поясняет, что выполняются все проверки здоровья.
+L440: `health_checks = []` создаёт список для результатов.
+L441: Пустая строка отделяет инициализацию от цикла.
+L442: `for check_func in self.health_checks:` перебирает все функции проверок.
+L443: `try:` защищает выполнение одной проверки.
+L444: `health_check = check_func()` вызывает конкретную проверку.
+L445: `health_checks.append(health_check)` добавляет результат в список.
+L446: `except Exception as e:` перехватывает ошибки проверки.
+L447: `health_check = HealthCheck(` создаёт HealthCheck с критическим статусом при ошибке.
+L448: `name=check_func.__name__,` имя берётся из имени функции.
+L449: `status="critical",` критический статус при ошибке проверки.
+L450: `message=f"Health check failed: {str(e)}",` сообщение об ошибке.
+L451: `details={"error": str(e)}` детали ошибки.
+L452: `)` завершает создание объекта результата.
+L453: `health_checks.append(health_check)` добавляет ошибочный результат в список.
+L454: Пустая строка отделяет цикл от возврата.
+L455: `return health_checks` возвращает список результатов проверок.
+L456: Пустая строка отделяет методы.
+L457: `def get_system_status(self) -> Dict[str, Any]:` объявляет метод получения общего статуса системы.
+L458: Докстринг поясняет, что возвращается сводка статуса.
+L459: `health_checks = self.run_health_checks()` запускает проверки здоровья.
+L460: `triggered_alerts = self.check_alerts()` проверяет алерты.
+L461: Пустая строка отделяет сбор данных от определения итогового статуса.
+L462: Комментарий обозначает расчёт общего статуса.
+L463: `critical_issues = [h for h in health_checks if h.status == "critical"]` собирает критические проверки.
+L464: `warning_issues = [h for h in health_checks if h.status == "warning"]` собирает предупреждения.
+L465: `critical_alerts = [a for a in triggered_alerts if a['severity'] == 'critical']` собирает критические алерты.
+L466: Пустая строка отделяет выбор статуса от логики if.
+L467: `if critical_issues or critical_alerts:` если есть критические проблемы — статус критический.
+L468: `overall_status = "critical"` устанавливает общий статус.
+L469: `elif warning_issues or triggered_alerts:` если есть предупреждения или алерты — статус warning.
+L470: `overall_status = "warning"` устанавливает статус warning.
+L471: `else:` иначе всё хорошо.
+L472: `overall_status = "healthy"` устанавливает статус healthy.
+L473: Пустая строка отделяет расчёт статуса от формирования ответа.
+L474: `return {` начинает формирование словаря общего статуса.
+L475: `'status': overall_status,` общий статус системы.
+L476: `'timestamp': datetime.now(timezone.utc).isoformat(),` время формирования статуса.
+L477: `'health_checks': [asdict(h) for h in health_checks],` список проверок, преобразованный в словари.
+L478: `'alerts': triggered_alerts,` список сработавших алертов.
+L479: `'summary': {` начало блока сводных чисел.
+L480: `'total_checks': len(health_checks),` количество всех проверок.
+L481: `'healthy_checks': len([h for h in health_checks if h.status == "healthy"]),` количество здоровых проверок.
+L482: `'warning_checks': len(warning_issues),` количество предупреждений.
+L483: `'critical_checks': len(critical_issues),` количество критических проверок.
+L484: `'active_alerts': len(triggered_alerts)` количество активных алертов.
+L485: `}` закрывает блок summary.
+L486: `}` закрывает общий словарь статуса.
+L487: Пустая строка отделяет класс HealthMonitor от глобальных объектов.
+L488: Пустая строка — дополнительный визуальный разделитель.
+L489: Комментарий «Global instances» обозначает создание глобальных экземпляров.
+L490: `metrics_collector = MetricsCollector()` создаёт глобальный сборщик метрик.
+L491: `health_monitor = HealthMonitor(metrics_collector)` создаёт глобальный монитор здоровья с использованием сборщика.
+L492: Пустая строка отделяет глобальные объекты от функций доступа.
+L493: Пустая строка — дополнительный отступ.
+L494: `def get_metrics_collector() -> MetricsCollector:` объявляет функцию доступа к глобальному сборщику.
+L495: Докстринг поясняет, что возвращается глобальный экземпляр `MetricsCollector`.
+L496: `return metrics_collector` возвращает глобальный сборщик.
+L497: Пустая строка отделяет функции.
+L498: Пустая строка — визуальный разрыв.
+L499: `def get_health_monitor() -> HealthMonitor:` объявляет функцию доступа к глобальному монитору здоровья.
+L500: Докстринг поясняет, что возвращается глобальный экземпляр `HealthMonitor`.
+L501: `return health_monitor` возвращает глобальный монитор.

@@ -1,0 +1,103 @@
+sast_yaml_rules/core/detectors/heuristic_detector.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+
+def match(ir: Any, rule: Dict[str, Any]) -> List[Dict[str, Any]]:
+	"""Apply simple heuristics to IR based on indicators.
+
+	Returns findings with severity derived from indicator strength.
+	"""
+	ind = getattr(ir, "indicators", {}) or {}
+	findings: List[Dict[str, Any]] = []
+	language = getattr(ir, "language", "")
+
+	def add(line: int, code: str, kind: str, sev: str) -> None:
+		findings.append({
+			"line": line,
+			"code_snippet": code,
+			"match_type": kind,
+			"severity": sev,
+		})
+
+	if language == "python":
+		if ind.get("has_eval"):
+			for c in getattr(ir, "calls", []):
+				if getattr(c, "name", "") == "eval":
+					add(getattr(c, "lineno", 1), getattr(c, "code", ""), "heuristic", "HIGH")
+		if ind.get("uses_subprocess") or ind.get("uses_os_system"):
+			for c in getattr(ir, "calls", []):
+				if getattr(c, "name", "").startswith("subprocess.") or getattr(c, "name", "") == "os.system":
+					add(getattr(c, "lineno", 1), getattr(c, "code", ""), "heuristic", "MEDIUM")
+		if ind.get("has_sql_execute"):
+			for c in getattr(ir, "calls", []):
+				if getattr(c, "name", "").endswith("execute"):
+					add(getattr(c, "lineno", 1), getattr(c, "code", ""), "heuristic", "MEDIUM")
+
+	elif language == "javascript":
+		if ind.get("has_eval"):
+			for c in getattr(ir, "calls", []):
+				if getattr(c, "name", "") == "eval":
+					add(getattr(c, "lineno", 1), getattr(c, "code", ""), "heuristic", "HIGH")
+		if ind.get("uses_innerhtml") or ind.get("uses_document_write"):
+			for c in getattr(ir, "calls", []):
+				name = getattr(c, "name", "")
+				if "innerHTML" in name or name == "document.write":
+					add(getattr(c, "lineno", 1), getattr(c, "code", ""), "heuristic", "MEDIUM")
+
+	return findings
+```
+
+Построчное объяснение (максимально подробно):
+L1: `from __future__ import annotations` включает отложенную обработку аннотаций типов. Это позволяет ссылаться на типы, которые ещё не импортированы, и снижает риск циклических импортов.
+L2: Пустая строка отделяет future‑импорт от остальных импортов.
+L3: `from typing import Any, Dict, List` импортирует типы для аннотаций. Они используются для описания формы входных данных и списка находок.
+L4: Пустая строка отделяет блок импортов от определения функций.
+L5: Пустая строка добавляет визуальный отступ перед первой функцией.
+L6: `def match(ir: Any, rule: Dict[str, Any]) -> List[Dict[str, Any]]:` объявляет основную функцию детектора. Она принимает объект IR и правило, возвращая список находок.
+L7: Первая строка докстринга описывает, что функция применяет простые эвристики, основанные на индикаторах.
+L8: Пустая строка в докстринге отделяет описание от уточнения результата.
+L9: Эта строка докстринга поясняет, что серьёзность находки определяется «силой» индикатора.
+L10: Закрывающие тройные кавычки завершают докстринг.
+L11: `ind = getattr(ir, "indicators", {}) or {}` извлекает словарь индикаторов из IR. Если его нет или он `None`, используется пустой словарь.
+L12: `findings: List[Dict[str, Any]] = []` создаёт список результатов и задаёт ожидаемый тип элементов.
+L13: `language = getattr(ir, "language", "")` получает язык исходного кода из IR, если он известен.
+L14: Пустая строка отделяет подготовку данных от вложенной функции.
+L15: `def add(line: int, code: str, kind: str, sev: str) -> None:` определяет локальный хелпер для добавления находки в единообразном формате.
+L16: `findings.append({` начинает формирование словаря‑находки.
+L17: `"line": line,` записывает номер строки, переданный в хелпер.
+L18: `"code_snippet": code,` сохраняет текст строки кода.
+L19: `"match_type": kind,` сохраняет тип совпадения (например, `heuristic`).
+L20: `"severity": sev,` сохраняет уровень серьёзности (HIGH/MEDIUM и т.д.).
+L21: `})` закрывает словарь и завершает добавление в список.
+L22: Пустая строка отделяет определение хелпера от логики по языкам.
+L23: `if language == "python":` ветка обработки Python‑кода.
+L24: `if ind.get("has_eval"):` проверяет индикатор наличия `eval` в IR.
+L25: `for c in getattr(ir, "calls", []):` перебирает список вызовов, если он есть.
+L26: `if getattr(c, "name", "") == "eval":` проверяет, является ли имя вызова ровно `eval`.
+L27: `add(getattr(c, "lineno", 1), getattr(c, "code", ""), "heuristic", "HIGH")` добавляет находку с высокой серьёзностью для `eval`.
+L28: `if ind.get("uses_subprocess") or ind.get("uses_os_system"):` проверяет индикаторы использования subprocess или os.system.
+L29: `for c in getattr(ir, "calls", []):` снова перебирает вызовы для поиска конкретных мест.
+L30: `if getattr(c, "name", "").startswith("subprocess.") or getattr(c, "name", "") == "os.system":` ищет вызовы подпроцессов и `os.system`.
+L31: `add(..., "heuristic", "MEDIUM")` добавляет находку со средним риском для системных вызовов.
+L32: `if ind.get("has_sql_execute"):` проверяет индикатор наличия SQL‑вызовов `execute`.
+L33: `for c in getattr(ir, "calls", []):` перебирает вызовы ещё раз.
+L34: `if getattr(c, "name", "").endswith("execute"):` ищет вызовы методов, заканчивающихся на `execute`.
+L35: `add(..., "heuristic", "MEDIUM")` добавляет находку со средним риском для SQL‑вызовов.
+L36: Пустая строка отделяет ветку Python от ветки JavaScript.
+L37: `elif language == "javascript":` ветка обработки JavaScript‑кода.
+L38: `if ind.get("has_eval"):` проверяет индикатор `eval` для JS.
+L39: `for c in getattr(ir, "calls", []):` перебирает вызовы функций в IR.
+L40: `if getattr(c, "name", "") == "eval":` ищет вызов `eval`.
+L41: `add(..., "heuristic", "HIGH")` добавляет находку высокого риска для JS `eval`.
+L42: `if ind.get("uses_innerhtml") or ind.get("uses_document_write"):` проверяет индикаторы DOM‑инъекций.
+L43: `for c in getattr(ir, "calls", []):` перебирает вызовы для уточнения мест.
+L44: `name = getattr(c, "name", "")` извлекает имя вызова, чтобы использовать ниже.
+L45: `if "innerHTML" in name or name == "document.write":` ищет потенциально опасные DOM‑операции.
+L46: `add(..., "heuristic", "MEDIUM")` добавляет находку средней серьёзности.
+L47: Пустая строка отделяет логику обработки от возврата результата.
+L48: `return findings` возвращает список найденных эвристических совпадений.

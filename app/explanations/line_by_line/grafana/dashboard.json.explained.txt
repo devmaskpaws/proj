@@ -1,0 +1,343 @@
+grafana/dashboard.json line-by-line (detailed)
+L1: Opens the root JSON object; everything in the file is nested under this top-level object.
+L2: Defines the "dashboard" key and starts its object value; Grafana expects a dashboard descriptor here when importing.
+L3: Sets the dashboard id to null, meaning no existing Grafana id is bound and Grafana will assign one on import.
+L4: Sets the human-readable title shown in the Grafana UI header for this dashboard.
+L5: Declares a tags array used by Grafana for filtering/searching dashboards; three tag strings are provided.
+L6: Sets the dashboard style/theme to "dark"; Grafana will render with dark theme in this dashboard context.
+L7: Sets timezone to "browser", meaning Grafana uses the viewer's browser timezone for time axes.
+L8: Starts the "panels" array; all visualization panels are listed here in order.
+L9: Opens the first panel object within the panels array.
+L10: Assigns panel id 1; Grafana uses this as an internal identifier within the dashboard.
+L11: Sets the panel title to "Scan Overview" displayed above the panel.
+L12: Sets the panel type to "stat", which renders a single big-number style stat panel.
+L13: Starts the "targets" array, which lists Prometheus queries used by the panel.
+L14: Opens the first target (query) object for this panel.
+L15: Sets the PromQL expression to sum the per-second rate of the scan counter over 5 minutes; this yields scans per second aggregated, which the stat panel can show as scans/min with unit/legend.
+L16: Sets the legend label to "Scans/min"; this text is shown in the stat panel legend or tooltip.
+L17: Closes the target object for the query.
+L18: Closes the targets array for the panel.
+L19: Starts "fieldConfig" which controls display defaults for fields/series in the panel.
+L20: Starts the "defaults" object for fieldConfig; these apply to all fields unless overridden.
+L21: Starts a "color" object specifying how series colors are chosen.
+L22: Sets color mode to "palette-classic" so Grafana uses its classic palette for series colors.
+L23: Closes the color object.
+L24: Starts a "custom" object for panel-specific field options.
+L25: Starts "hideFrom" configuration controlling whether elements are hidden from legend/tooltip/visualization.
+L26: Sets legend hiding to false, meaning the legend is not hidden.
+L27: Sets tooltip hiding to false, meaning tooltips remain visible.
+L28: Sets visualization hiding to false, meaning the series is rendered in the panel.
+L29: Closes the hideFrom object.
+L30: Closes the custom object.
+L31: Closes the defaults object.
+L32: Closes the fieldConfig object.
+L33: Starts the "gridPos" object describing panel position and size in the dashboard grid layout.
+L34: Sets height (h) to 8 grid units.
+L35: Sets width (w) to 12 grid units.
+L36: Sets x-position (left offset) to 0 grid units.
+L37: Sets y-position (top offset) to 0 grid units.
+L38: Closes the gridPos object.
+L39: Closes the first panel object and keeps the panels array open for the next panel.
+L40: Opens the second panel object.
+L41: Assigns panel id 2.
+L42: Sets the panel title to "Scan Duration".
+L43: Sets the panel type to "timeseries" for a time-based line chart.
+L44: Starts the targets array for the time series queries.
+L45: Opens the first target object in this panel.
+L46: PromQL expression computes the 50th percentile (median) scan duration from histogram buckets over 5 minutes.
+L47: Sets legend label to "50th percentile" to identify this series.
+L48: Closes the first target object.
+L49: Opens the second target object.
+L50: PromQL expression computes the 95th percentile scan duration over 5 minutes.
+L51: Sets legend label to "95th percentile".
+L52: Closes the second target object.
+L53: Opens the third target object.
+L54: PromQL expression computes the 99th percentile scan duration over 5 minutes.
+L55: Sets legend label to "99th percentile".
+L56: Closes the third target object.
+L57: Closes the targets array for panel 2.
+L58: Starts fieldConfig for panel 2.
+L59: Starts defaults object.
+L60: Starts color object.
+L61: Sets color mode to palette-classic for the series.
+L62: Closes color object.
+L63: Sets unit to "s" so the time series is labeled in seconds.
+L64: Closes defaults object.
+L65: Closes fieldConfig.
+L66: Starts gridPos for panel 2.
+L67: Sets height to 8 grid units.
+L68: Sets width to 12 grid units.
+L69: Sets x-position to 12 (placing it to the right of panel 1).
+L70: Sets y-position to 0.
+L71: Closes gridPos.
+L72: Closes panel 2 object.
+L73: Opens panel 3 object.
+L74: Sets panel id to 3.
+L75: Sets panel title to "Security Findings by Severity".
+L76: Sets panel type to "piechart" which renders a pie chart.
+L77: Starts targets array.
+L78: Opens target object.
+L79: PromQL expression sums findings rate grouped by severity label over 5 minutes.
+L80: Sets legend format using template {{severity}} to display label values.
+L81: Closes target object.
+L82: Closes targets array.
+L83: Starts fieldConfig.
+L84: Starts defaults.
+L85: Starts color settings.
+L86: Sets palette-classic color mode.
+L87: Closes color settings.
+L88: Starts custom settings.
+L89: Starts hideFrom settings.
+L90: legend false means legend is shown.
+L91: tooltip false means tooltip is shown.
+L92: vis false means visualization is shown.
+L93: Closes hideFrom.
+L94: Closes custom.
+L95: Closes defaults.
+L96: Closes fieldConfig.
+L97: Starts gridPos.
+L98: Height set to 8.
+L99: Width set to 8.
+L100: X position set to 0.
+L101: Y position set to 8 (second row).
+L102: Closes gridPos.
+L103: Closes panel 3 object.
+L104: Opens panel 4 object.
+L105: Sets panel id 4.
+L106: Sets title "System Resources".
+L107: Sets type to timeseries.
+L108: Starts targets array.
+L109: Opens target 1 for CPU.
+L110: PromQL expression selects CPU usage percent gauge.
+L111: Legend label "CPU Usage %".
+L112: Closes target 1.
+L113: Opens target 2 for memory.
+L114: PromQL expression selects memory usage percent gauge.
+L115: Legend label "Memory Usage %".
+L116: Closes target 2.
+L117: Opens target 3 for disk.
+L118: PromQL expression selects disk usage percent gauge.
+L119: Legend label "Disk Usage %".
+L120: Closes target 3.
+L121: Closes targets array.
+L122: Starts fieldConfig.
+L123: Starts defaults.
+L124: Starts color object.
+L125: Sets palette-classic color mode.
+L126: Closes color object.
+L127: Sets unit to "percent" for percentage values.
+L128: Sets minimum display value to 0.
+L129: Sets maximum display value to 100.
+L130: Closes defaults.
+L131: Closes fieldConfig.
+L132: Starts gridPos.
+L133: Height 8.
+L134: Width 8.
+L135: X position 8.
+L136: Y position 8.
+L137: Closes gridPos.
+L138: Closes panel 4 object.
+L139: Opens panel 5 object.
+L140: Sets panel id 5.
+L141: Sets title "API Request Rate".
+L142: Sets type to timeseries.
+L143: Starts targets array.
+L144: Opens target object.
+L145: PromQL expression sums request rate grouped by HTTP method.
+L146: Legend uses {{method}} template to show method names.
+L147: Closes target object.
+L148: Closes targets array.
+L149: Starts fieldConfig.
+L150: Starts defaults.
+L151: Starts color object.
+L152: Sets palette-classic color mode.
+L153: Closes color object.
+L154: Sets unit to "reqps" to display requests per second.
+L155: Closes defaults.
+L156: Closes fieldConfig.
+L157: Starts gridPos.
+L158: Height 8.
+L159: Width 8.
+L160: X position 16 (rightmost column area).
+L161: Y position 8.
+L162: Closes gridPos.
+L163: Closes panel 5 object.
+L164: Opens panel 6 object.
+L165: Sets panel id 6.
+L166: Sets title "Active Users".
+L167: Sets type to stat.
+L168: Starts targets array.
+L169: Opens target object.
+L170: PromQL expression selects active users gauge.
+L171: Legend label "Active Users".
+L172: Closes target object.
+L173: Closes targets array.
+L174: Starts fieldConfig.
+L175: Starts defaults.
+L176: Starts color settings.
+L177: Sets color mode to "thresholds" so color depends on value ranges.
+L178: Closes color settings.
+L179: Starts thresholds config.
+L180: Starts steps array for threshold definitions.
+L181: Opens first threshold step.
+L182: Sets color to green for base range.
+L183: Sets value null meaning this is the default lower bound.
+L184: Closes first threshold step.
+L185: Opens second threshold step.
+L186: Sets color to yellow for warning range.
+L187: Sets value to 10 (threshold starting at 10).
+L188: Closes second threshold step.
+L189: Opens third threshold step.
+L190: Sets color to red for critical range.
+L191: Sets value to 50 (threshold starting at 50).
+L192: Closes third threshold step.
+L193: Closes steps array.
+L194: Closes thresholds config.
+L195: Closes defaults.
+L196: Closes fieldConfig.
+L197: Starts gridPos.
+L198: Height 4.
+L199: Width 6.
+L200: X position 0.
+L201: Y position 16.
+L202: Closes gridPos.
+L203: Closes panel 6 object.
+L204: Opens panel 7 object.
+L205: Sets panel id 7.
+L206: Sets title "Real-time File Changes".
+L207: Sets type to stat.
+L208: Starts targets array.
+L209: Opens target object.
+L210: PromQL expression sums file change rate over 5 minutes.
+L211: Legend label "File Changes/min".
+L212: Closes target object.
+L213: Closes targets array.
+L214: Starts fieldConfig.
+L215: Starts defaults.
+L216: Starts color settings.
+L217: Sets palette-classic color mode.
+L218: Closes color settings.
+L219: Closes defaults.
+L220: Closes fieldConfig.
+L221: Starts gridPos.
+L222: Height 4.
+L223: Width 6.
+L224: X position 6.
+L225: Y position 16.
+L226: Closes gridPos.
+L227: Closes panel 7 object.
+L228: Opens panel 8 object.
+L229: Sets panel id 8.
+L230: Sets title "Error Rate".
+L231: Sets type to timeseries.
+L232: Starts targets array.
+L233: Opens target object.
+L234: PromQL expression sums error rate grouped by error_type over 5 minutes.
+L235: Legend uses {{error_type}} label value.
+L236: Closes target object.
+L237: Closes targets array.
+L238: Starts fieldConfig.
+L239: Starts defaults.
+L240: Starts color settings.
+L241: Sets palette-classic color mode.
+L242: Closes color settings.
+L243: Sets unit to "ops" to show operations per second/rate-like values.
+L244: Closes defaults.
+L245: Closes fieldConfig.
+L246: Starts gridPos.
+L247: Height 4.
+L248: Width 6.
+L249: X position 12.
+L250: Y position 16.
+L251: Closes gridPos.
+L252: Closes panel 8 object.
+L253: Opens panel 9 object.
+L254: Sets panel id 9.
+L255: Sets title "AI Request Duration".
+L256: Sets type to timeseries.
+L257: Starts targets array.
+L258: Opens target object.
+L259: PromQL expression computes 95th percentile of AI request duration histogram.
+L260: Legend label "95th percentile".
+L261: Closes target object.
+L262: Closes targets array.
+L263: Starts fieldConfig.
+L264: Starts defaults.
+L265: Starts color settings.
+L266: Sets palette-classic color mode.
+L267: Closes color settings.
+L268: Sets unit to seconds ("s").
+L269: Closes defaults.
+L270: Closes fieldConfig.
+L271: Starts gridPos.
+L272: Height 4.
+L273: Width 6.
+L274: X position 18.
+L275: Y position 16.
+L276: Closes gridPos.
+L277: Closes panel 9 object.
+L278: Opens panel 10 object.
+L279: Sets panel id 10.
+L280: Sets title "Cache Hit Rate".
+L281: Sets type to timeseries.
+L282: Starts targets array.
+L283: Opens target object.
+L284: PromQL expression computes hit rate as hits divided by hits+misses over 5 minutes.
+L285: Legend label "Cache Hit Rate".
+L286: Closes target object.
+L287: Closes targets array.
+L288: Starts fieldConfig.
+L289: Starts defaults.
+L290: Starts color settings.
+L291: Sets palette-classic color mode.
+L292: Closes color settings.
+L293: Sets unit to percentunit (Grafana expects 0..1 and formats as percent).
+L294: Sets minimum display value to 0.
+L295: Sets maximum display value to 1.
+L296: Closes defaults.
+L297: Closes fieldConfig.
+L298: Starts gridPos.
+L299: Height 8.
+L300: Width 12.
+L301: X position 0.
+L302: Y position 20.
+L303: Closes gridPos.
+L304: Closes panel 10 object.
+L305: Opens panel 11 object.
+L306: Sets panel id 11.
+L307: Sets title "Webhook Success Rate".
+L308: Sets type to timeseries.
+L309: Starts targets array.
+L310: Opens target object.
+L311: PromQL expression computes success rate by filtering status="success" and dividing by total rate.
+L312: Legend label "Success Rate".
+L313: Closes target object.
+L314: Closes targets array.
+L315: Starts fieldConfig.
+L316: Starts defaults.
+L317: Starts color settings.
+L318: Sets palette-classic color mode.
+L319: Closes color settings.
+L320: Sets unit to percentunit (0..1 displayed as percent).
+L321: Sets min to 0.
+L322: Sets max to 1.
+L323: Closes defaults.
+L324: Closes fieldConfig.
+L325: Starts gridPos.
+L326: Height 8.
+L327: Width 12.
+L328: X position 12.
+L329: Y position 20.
+L330: Closes gridPos.
+L331: Closes panel 11 object.
+L332: Closes the panels array.
+L333: Starts "time" object defining default dashboard time range.
+L334: Sets time range start to now-1h (last hour).
+L335: Sets time range end to now (current time).
+L336: Closes time object.
+L337: Sets auto-refresh interval to 30s for the dashboard.
+L338: Sets Grafana schema version for the dashboard JSON format.
+L339: Sets dashboard revision version to 1.
+L340: Defines empty links array (no dashboard links).
+L341: Closes dashboard object.
+L342: Closes the root JSON object.

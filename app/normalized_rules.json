@@ -1,0 +1,1178 @@
+[
+  {
+    "id": "js_xss_vulnerability",
+    "tool_name": "JavaScript Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(innerHTML|document\\.write)\\s*=\\s*[^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in JavaScript code"
+    ],
+    "metadata": {
+      "description": "XSS vulnerability - user input concatenated into DOM",
+      "recommendation": "Use textContent or DOM API instead of innerHTML",
+      "severity": "HIGH",
+      "original_description": "Common security vulnerabilities in JavaScript code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_sql_injection",
+    "tool_name": "JavaScript Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(query|db\\.run|db\\.get)\\s*\\(['\"].*\\{\\s*.*['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in JavaScript code"
+    ],
+    "metadata": {
+      "description": "SQL injection vulnerability",
+      "recommendation": "Use parameterized queries",
+      "severity": "HIGH",
+      "original_description": "Common security vulnerabilities in JavaScript code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_command_injection",
+    "tool_name": "JavaScript Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "child_process\\.(exec|spawn)\\s*\\([^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in JavaScript code"
+    ],
+    "metadata": {
+      "description": "Command injection vulnerability",
+      "recommendation": "Use argument arrays instead of string concatenation",
+      "severity": "CRITICAL",
+      "original_description": "Common security vulnerabilities in JavaScript code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_eval_usage",
+    "tool_name": "JavaScript Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "eval\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in JavaScript code"
+    ],
+    "metadata": {
+      "description": "eval() allows arbitrary code execution",
+      "recommendation": "Never use eval(), use Function constructor or code generation safely",
+      "severity": "CRITICAL",
+      "original_description": "Common security vulnerabilities in JavaScript code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_unsafe_deserialization",
+    "tool_name": "JavaScript Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "JSON\\.parse\\(.*exec|crypt",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in JavaScript code"
+    ],
+    "metadata": {
+      "description": "Unsafe deserialization pattern",
+      "recommendation": "Validate and sanitize input before parsing",
+      "severity": "HIGH",
+      "original_description": "Common security vulnerabilities in JavaScript code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_insecure_random",
+    "tool_name": "JavaScript Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "Math\\.random\\(\\)|Math\\.floor.*random",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in JavaScript code"
+    ],
+    "metadata": {
+      "description": "Insecure random number generation for cryptographic purposes",
+      "recommendation": "Use crypto.randomBytes() for security-sensitive random numbers",
+      "severity": "LOW",
+      "original_description": "Common security vulnerabilities in JavaScript code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_hardcoded_secret",
+    "tool_name": "JavaScript Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(apiKey|token|password|secret)\\s*[:=]\\s*['\"][^'\"]{8,}['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in JavaScript code"
+    ],
+    "metadata": {
+      "description": "Hardcoded secret in source code",
+      "recommendation": "Use environment variables or secure configuration",
+      "severity": "HIGH",
+      "original_description": "Common security vulnerabilities in JavaScript code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_sql_injection",
+    "tool_name": "Python Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(execute|query|exec)\\s*\\(['\"].*\\{\\s*.*['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in Python code"
+    ],
+    "metadata": {
+      "description": "SQL injection vulnerability - user input embedded in SQL",
+      "recommendation": "Use parameterized queries with placeholders",
+      "severity": "HIGH",
+      "original_description": "Common security vulnerabilities in Python code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_command_injection",
+    "tool_name": "Python Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(os\\.system|subprocess\\.call|subprocess\\.Popen)\\s*\\([^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in Python code"
+    ],
+    "metadata": {
+      "description": "Command injection vulnerability - external input passed to shell",
+      "recommendation": "Use subprocess with argument lists instead of string concatenation",
+      "severity": "CRITICAL",
+      "original_description": "Common security vulnerabilities in Python code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_pickle_unsafe",
+    "tool_name": "Python Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "pickle\\.loads\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in Python code"
+    ],
+    "metadata": {
+      "description": "Unsafe pickle deserialization - can execute arbitrary code",
+      "recommendation": "Avoid pickle.loads with untrusted data, use json or safer serialization",
+      "severity": "HIGH",
+      "original_description": "Common security vulnerabilities in Python code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_eval_danger",
+    "tool_name": "Python Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "eval\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in Python code"
+    ],
+    "metadata": {
+      "description": "eval() allows arbitrary code execution",
+      "recommendation": "Never use eval() with user input, use ast.literal_eval or json",
+      "severity": "CRITICAL",
+      "original_description": "Common security vulnerabilities in Python code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_exec_danger",
+    "tool_name": "Python Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "exec\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in Python code"
+    ],
+    "metadata": {
+      "description": "exec() allows arbitrary code execution",
+      "recommendation": "Never use exec() with user input",
+      "severity": "CRITICAL",
+      "original_description": "Common security vulnerabilities in Python code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_weak_crypto",
+    "tool_name": "Python Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "md5\\(|sha1\\(|DES\\.new|DES3\\.new",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in Python code"
+    ],
+    "metadata": {
+      "description": "Weak cryptographic algorithm used",
+      "recommendation": "Use SHA-256, SHA-512, or AES for modern security",
+      "severity": "MEDIUM",
+      "original_description": "Common security vulnerabilities in Python code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_hardcoded_secret",
+    "tool_name": "Python Security Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(password|secret|api_key|token)\\s*=\\s*['\"][^'\"]{8,}['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Common security vulnerabilities in Python code"
+    ],
+    "metadata": {
+      "description": "Hardcoded secret or password in source code",
+      "recommendation": "Move secrets to environment variables or secure vault",
+      "severity": "HIGH",
+      "original_description": "Common security vulnerabilities in Python code"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_sql_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(execute|query|exec)\\s*\\(['\"].*\\{\\s*.*['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "SQL injection vulnerability - user input embedded in SQL",
+      "recommendation": "Use parameterized queries with placeholders",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_command_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(os\\.system|subprocess\\.call|subprocess\\.Popen)\\s*\\([^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Command injection vulnerability - external input passed to shell",
+      "recommendation": "Use subprocess with argument lists instead of string concatenation",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_pickle_unsafe",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "pickle\\.loads\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Unsafe pickle deserialization - can execute arbitrary code",
+      "recommendation": "Avoid pickle.loads with untrusted data, use json or safer serialization",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_eval_danger",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "eval\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "eval() allows arbitrary code execution",
+      "recommendation": "Never use eval() with user input, use ast.literal_eval or json",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_exec_danger",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "exec\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "exec() allows arbitrary code execution",
+      "recommendation": "Never use exec() with user input",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_weak_crypto",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "md5\\(|sha1\\(|DES\\.new|DES3\\.new",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Weak cryptographic algorithm used",
+      "recommendation": "Use SHA-256, SHA-512, or AES for modern security",
+      "severity": "MEDIUM",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "python_hardcoded_secret",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "python"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(password|secret|api_key|token)\\s*=\\s*['\"][^'\"]{8,}['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Hardcoded secret or password in source code",
+      "recommendation": "Move secrets to environment variables or secure vault",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_xss_vulnerability",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(innerHTML|document\\.write)\\s*=\\s*[^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "XSS vulnerability - user input concatenated into DOM",
+      "recommendation": "Use textContent or DOM API instead of innerHTML",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_sql_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(query|db\\.run|db\\.get)\\s*\\(['\"].*\\{\\s*.*['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "SQL injection vulnerability",
+      "recommendation": "Use parameterized queries",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_command_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "child_process\\.(exec|spawn)\\s*\\([^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Command injection vulnerability",
+      "recommendation": "Use argument arrays instead of string concatenation",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_eval_usage",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "eval\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "eval() allows arbitrary code execution",
+      "recommendation": "Never use eval(), use Function constructor or code generation safely",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "js_hardcoded_secret",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "javascript"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(apiKey|token|password|secret)\\s*[:=]\\s*['\"][^'\"]{8,}['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Hardcoded secret in source code",
+      "recommendation": "Use environment variables or secure configuration",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "java_sql_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "java"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(Statement|Connection)\\.(executeQuery|executeUpdate|execute)\\s*\\(['\"].*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "SQL injection vulnerability - string concatenation in SQL",
+      "recommendation": "Use PreparedStatement with parameterized queries",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "java_command_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "java"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "Runtime\\.getRuntime\\(\\)\\.exec\\s*\\([^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Command injection vulnerability",
+      "recommendation": "Validate input and use ProcessBuilder instead",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "java_hardcoded_secret",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "java"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(password|secret|apiKey|token)\\s*=\\s*['\"][^'\"]{8,}['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Hardcoded secret in source code",
+      "recommendation": "Use configuration files or environment variables",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "java_deserialization_unsafe",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "java"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(ObjectInputStream|readObject)\\s*\\(|ByteArrayInputStream\\s*\\(.*readObject",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Unsafe deserialization can execute arbitrary code",
+      "recommendation": "Avoid deserializing untrusted data, use JSON or safer formats",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "go_command_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "go"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(exec.Command|os/exec.Command).*String()",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Command injection risk with string concatenation",
+      "recommendation": "Use exec.Command with separate arguments",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "go_sql_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "go"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(Query|QueryRow)\\s*\\(fmt\\.Sprintf\\(['\"]SELECT.*%[sd]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "SQL injection via fmt.Sprintf",
+      "recommendation": "Use parameterized queries and placeholders",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "go_hardcoded_secret",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "go"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(Password|Secret|APIKey|Token)\\s*[:=]\\s*['\"][^'\"]{8,}['\"]",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Hardcoded secret in source code",
+      "recommendation": "Use environment variables or secure configuration",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "ruby_eval_danger",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "ruby"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "eval\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "eval() allows arbitrary code execution",
+      "recommendation": "Never use eval() with user input",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "ruby_sql_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "ruby"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "\\.execute\\s*\\(['\"].*#",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "SQL injection via string interpolation",
+      "recommendation": "Use parameterized queries",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "ruby_exec_danger",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "ruby"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "system\\s*\\([^)]*\\.to_s",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Command execution with potentially unsafe input",
+      "recommendation": "Sanitize input before shell execution",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "php_eval_danger",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "php"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "eval\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "eval() allows arbitrary PHP code execution",
+      "recommendation": "Never use eval() with user input",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "php_command_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "php"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(exec|shell_exec|system|passthru)\\s*\\(\\$",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Command injection vulnerability",
+      "recommendation": "Use escapeshellarg() or avoid shell execution",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "php_sql_injection",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "php"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(mysql_query|mysqli_query)\\s*\\(['\"].*\\.",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "SQL injection via string concatenation",
+      "recommendation": "Use prepared statements with bound parameters",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "php_file_include",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "php"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(include|require)\\s*\\(\\$",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "File inclusion vulnerability can lead to RCE",
+      "recommendation": "Validate and whitelist file paths",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "cpp_buffer_overflow",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "c/cpp"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "(strcpy|sprintf|gets)\\s*\\(",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Buffer overflow vulnerability with unsafe string functions",
+      "recommendation": "Use strncpy, snprintf, and fgets with size limits",
+      "severity": "CRITICAL",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  },
+  {
+    "id": "cpp_unsafe_malloc",
+    "tool_name": "Static Security Rules Detector",
+    "tool_source": null,
+    "tool_homepage": null,
+    "tool_license": null,
+    "languages": [
+      "c/cpp"
+    ],
+    "categories": [
+      "security"
+    ],
+    "deprecated": false,
+    "rule_type": "signature",
+    "pattern": "malloc\\s*\\([^)]*\\+",
+    "confidence_hint": 0.8,
+    "examples": [
+      "Comprehensive security vulnerability detection across multiple languages"
+    ],
+    "metadata": {
+      "description": "Integer overflow in memory allocation",
+      "recommendation": "Check for overflow before allocation",
+      "severity": "HIGH",
+      "original_description": "Comprehensive security vulnerability detection across multiple languages"
+    },
+    "rule_query": "",
+    "ast_pattern": {}
+  }
+]

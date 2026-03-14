@@ -1,0 +1,111 @@
+DEPLOYMENT.md line-by-line
+L1: Title heading for deployment modes doc.
+L2: Blank line.
+L3: Sentence introducing two supported deployment modes.
+L4: Blank line.
+L5: Heading for self-hosted mode.
+L6: Blank line.
+L7: Sentence describing self-hosted as user infrastructure.
+L8: Blank line.
+L9: Features label.
+L10: Feature bullet: real-time file monitoring available.
+L11: Feature bullet: direct file system access.
+L12: Feature bullet: docker volume mounting.
+L13: Feature bullet: full control over security.
+L14: Blank line.
+L15: Setup label.
+L16: Code block start for setup.
+L17: Comment: default config is enough.
+L18: docker compose up command.
+L19: Code block end.
+L20: Blank line.
+L21: Use cases label.
+L22: Use case: internal deployments.
+L23: Use case: dev environments.
+L24: Use case: security-sensitive orgs.
+L25: Use case: users wanting full control.
+L26: Blank line.
+L27: Heading for SaaS mode.
+L28: Blank line.
+L29: Sentence describing SaaS in public cloud without FS access.
+L30: Blank line.
+L31: Features label.
+L32: Feature: file uploads.
+L33: Feature: Git integrations.
+L34: Feature: CI/CD webhooks.
+L35: Feature: API access.
+L36: Feature: no real-time monitoring.
+L37: Blank line.
+L38: Setup label.
+L39: Code block start.
+L40: Comment: set env var.
+L41: export DEPLOYMENT_MODE=saas.
+L42: docker compose up command.
+L43: Code block end.
+L44: Blank line.
+L45: Sentence introducing docker-compose.yml alternative.
+L46: YAML code block start.
+L47: environment key.
+L48: DEPLOYMENT_MODE=saas entry.
+L49: YAML code block end.
+L50: Blank line.
+L51: Use cases label.
+L52: Use case: public cloud deployments.
+L53: Use case: multi-tenant SaaS.
+L54: Use case: API-first services.
+L55: Blank line.
+L56: Section heading for real-time scanner.
+L57: Blank line.
+L58: Label for self-hosted mode notes.
+L59: Bullet: mount directories in compose.
+L60: Bullet: or specify host paths.
+L61: Bullet: realtime monitoring of changes.
+L62: Blank line.
+L63: Label for SaaS mode notes.
+L64: Bullet: realtime scanner hidden.
+L65: Bullet: users upload or connect repos.
+L66: Bullet: better for cloud.
+L67: Blank line.
+L68: Section heading for adding host paths.
+L69: Blank line.
+L70: Subheading for manual mount option.
+L71: Blank line.
+L72: Instruction to edit docker-compose.yml.
+L73: YAML block start.
+L74: volumes key.
+L75: volume mount example.
+L76: YAML block end.
+L77: Blank line.
+L78: Sentence telling which path to use in app.
+L79: Blank line.
+L80: Section heading for AI provider selection.
+L81: Blank line.
+L82: Sentence: backend supports two AI modes.
+L83: Blank line.
+L84: Label for Ollama config.
+L85: Bullet: set SAST_AI_PROVIDER=ollama.
+L86: Bullet: set OLLAMA_BASE_URL.
+L87: Bullet: optional model.
+L88: Blank line.
+L89: Label for Google AI Studio config.
+L90: Bullet: set provider to google.
+L91: Bullet: set API key.
+L92: Bullet: optional model.
+L93: Bullet: optional base URL.
+L94: Blank line.
+L95: Sentence: with Docker, use .env and compose up.
+L96: Blank line.
+L97: Subheading for automatic detection.
+L98: Blank line.
+L99: Step 1: open real-time scanner page.
+L100: Step 2: choose host path option.
+L101: Step 3: enter host path.
+L102: Step 4: system provides mount instructions.
+L103: Blank line.
+L104: Section heading for future SaaS features.
+L105: Blank line.
+L106: Bullet: GitHub App integration.
+L107: Bullet: GitLab integration.
+L108: Bullet: CI/CD pipeline scanning.
+L109: Bullet: repository webhooks.
+L110: Bullet: scheduled scans.

@@ -1,0 +1,1176 @@
+sast_yaml_rules/core/detectors/signature_detector.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+from __future__ import annotations
+
+import os
+import re
+import logging
+from typing import Any, Dict, List
+
+from sast_yaml_rules.core.cwe import normalize_vuln_type, infer_cwe_id, is_supported_vuln_type
+
+logger = logging.getLogger("uvicorn.error")
+
+
+def match(ir: Any, rule: Dict[str, Any]) -> List[Dict[str, Any]]:
+	"""Match signature rules on source code and call names.
+
+	Expected rule fields: pattern (regex string)
+	Returns a list of findings with line and snippet.
+	"""
+	pattern = rule.get("pattern")
+	if not pattern or not isinstance(pattern, str):
+		return []
+	
+	# Strip pattern to remove leading/trailing whitespace
+	pattern = pattern.strip()
+	if not pattern:
+		return []
+	
+	try:
+		rex = re.compile(pattern)
+	except re.error as e:
+		# Log regex errors for debugging
+		rule_id = rule.get("id", "unknown")
+		print(f"[SIGNATURE] Regex error in rule {rule_id}: {e}, pattern: {pattern[:50]}")
+		return []
+
+	findings: List[Dict[str, Any]] = []
+	lines = getattr(ir, "lines", [])
+	if not lines:
+		return []
+	
+	# Search full source
+	for idx, line in enumerate(lines, start=1):
+		if rex.search(line):
+			findings.append({"line": idx, "code_snippet": line.strip(), "match_type": "signature"})
+
+	# Search known call names if present
+	calls = getattr(ir, "calls", [])
+	for call in calls:
+		name = getattr(call, "name", "")
+		if name and rex.search(name):
+			findings.append({"line": getattr(call, "lineno", 1), "code_snippet": getattr(call, "code", ""), "match_type": "signature"})
+	return findings
+
+
+def detect_pickle_unsafe(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect unsafe pickle usage."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	for idx, line in enumerate(lines, start=1):
+		if "pickle.loads" in line and "pickle.loads" not in line.replace("pickle.loads", ""):
+			findings.append({
+				"line": idx,
+				"code_snippet": line,
+				"match_type": "signature",
+				"severity": "HIGH"
+			})
+	return findings
+
+
+def detect_path_traversal(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect path traversal vulnerabilities."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	for idx, line in enumerate(lines, start=1):
+		if ("open(" in line or "file(" in line) and ("../" in line or "..\\" in line):
+			findings.append({
+				"line": idx,
+				"code_snippet": line,
+				"match_type": "signature",
+				"severity": "HIGH"
+			})
+	return findings
+
+
+def detect_hardcoded_secrets(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect hardcoded API keys and secrets."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	secret_patterns = [
+		r'["\']AKIA[0-9A-Z]{16}["\']',  # AWS Access Key (exact)
+		r'["\']AKIA[A-Z0-9]+["\']',      # AWS Access Key (flexible)
+		r'["\'][A-Za-z0-9+/]{40}["\']',  # Generic 40-char secret
+		r'["\'][A-Za-z0-9]{32}["\']',   # Generic 32-char secret
+		r'["\']sk-[A-Za-z0-9]{48}["\']', # OpenAI API key
+		r'["\']sk-[A-Za-z0-9]+["\']',    # OpenAI API key (flexible)
+		r'["\'][A-Za-z0-9]{20,}["\']',  # Long alphanumeric strings
+	]
+	
+	# Additional keyword-based detection
+	secret_keywords = [
+		'API_KEY', 'SECRET', 'PASSWORD', 'TOKEN', 'CREDENTIAL', 
+		'PRIVATE_KEY', 'ACCESS_KEY', 'AUTH_KEY'
+	]
+	
+	for idx, line in enumerate(lines, start=1):
+		line_upper = line.upper()
+		
+		# Check regex patterns
+		for pattern in secret_patterns:
+			if re.search(pattern, line):
+				findings.append({
+					"line": idx,
+					"code_snippet": line,
+					"match_type": "signature",
+					"severity": "HIGH"
+				})
+				break
+		else:
+			# Check for secret keywords with assignment
+			for keyword in secret_keywords:
+				if keyword in line_upper and ('=' in line or ':' in line):
+					findings.append({
+						"line": idx,
+						"code_snippet": line,
+						"match_type": "signature",
+						"severity": "MEDIUM"
+					})
+					break
+	return findings
+
+
+def detect_command_injection(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect command injection vulnerabilities."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	
+	for idx, line in enumerate(lines, start=1):
+		# Check for exec/execSync with template literals or string concatenation
+		if ('exec(' in line or 'execSync(' in line) and ('`' in line or '+' in line):
+			findings.append({
+				"line": idx,
+				"code_snippet": line,
+				"match_type": "signature",
+				"severity": "HIGH"
+			})
+	return findings
+
+
+def detect_open_redirect(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect open redirect vulnerabilities."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	
+	for idx, line in enumerate(lines, start=1):
+		# Check for redirect with user input in same line
+		if ('redirect(' in line or 'res.redirect(' in line) and ('req.' in line or 'query.' in line):
+			findings.append({
+				"line": idx,
+				"code_snippet": line,
+				"match_type": "signature",
+				"severity": "HIGH"
+			})
+		# Check for redirect with user input in nearby lines (context)
+		elif 'redirect(' in line or 'res.redirect(' in line:
+			# Look for user input in previous 3 lines
+			context_start = max(0, idx - 4)
+			context_lines = lines[context_start:idx]
+			context_text = ' '.join(context_lines)
+			if 'req.' in context_text or 'query.' in context_text:
+				findings.append({
+					"line": idx,
+					"code_snippet": line,
+					"match_type": "signature",
+					"severity": "HIGH"
+				})
+	return findings
+
+
+def detect_sql_injection(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect SQL injection vulnerabilities."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	
+	for idx, line in enumerate(lines, start=1):
+		line_upper = line.upper()
+		
+		# Check for SQL keywords
+		has_sql = any(keyword in line_upper for keyword in ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE'])
+		
+		if has_sql:
+			# Check for dangerous string interpolation patterns
+			dangerous_patterns = [
+				'f"',  # f-strings
+				"f'",  # f-strings with single quotes
+				'%s',  # % formatting
+				'%d',  # % formatting
+				'%',   # % formatting
+				'+',   # String concatenation
+				'`',   # Template literals (JS)
+				'${',  # Template literals (JS)
+				'.format(',  # .format() method
+				'%('  # % formatting with named parameters
+			]
+			
+			# Check if any dangerous pattern is present
+			if any(pattern in line for pattern in dangerous_patterns):
+				findings.append({
+					"line": idx,
+					"code_snippet": line,
+					"match_type": "signature",
+					"severity": "HIGH"
+				})
+			# Also check for execute() calls with user input in context
+			elif 'execute(' in line:
+				# Look for user input in previous lines
+				context_start = max(0, idx - 3)
+				context_lines = lines[context_start:idx]
+				context_text = ' '.join(context_lines)
+				if any(pattern in context_text for pattern in dangerous_patterns):
+					findings.append({
+						"line": idx,
+						"code_snippet": line,
+						"match_type": "signature",
+						"severity": "HIGH"
+					})
+	return findings
+
+
+def detect_weak_crypto(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect weak cryptographic algorithms."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	
+	weak_algorithms = ['md5', 'sha1', 'des', 'rc4']
+	
+	for idx, line in enumerate(lines, start=1):
+		line_lower = line.lower()
+		for algo in weak_algorithms:
+			if algo in line_lower and ('createHash' in line or 'createCipher' in line or 'createDecipher' in line):
+				findings.append({
+					"line": idx,
+					"code_snippet": line,
+					"match_type": "signature",
+					"severity": "MEDIUM"
+				})
+				break
+	return findings
+
+
+def detect_pii_data(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect PII (Personally Identifiable Information) data exposure."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	
+	# PII patterns
+	pii_patterns = [
+		r'["\'](ssn|social_security|ssn_number)["\']',  # SSN
+		r'["\'](credit_card|cc_number|card_number)["\']',  # Credit cards
+		r'["\'](passport|passport_number)["\']',  # Passport
+		r'["\'](driver_license|dl_number)["\']',  # Driver license
+		r'["\'](phone|phone_number|mobile)["\']',  # Phone numbers
+		r'["\'](email|email_address)["\']',  # Email addresses
+		r'["\'](address|home_address)["\']',  # Addresses
+		r'["\'](dob|date_of_birth|birth_date)["\']',  # Date of birth
+	]
+	
+	# PII keywords in variable names
+	pii_keywords = [
+		'user_id', 'customer_id', 'patient_id', 'employee_id',
+		'personal_info', 'private_data', 'sensitive_info',
+		'credit_card', 'ssn', 'passport', 'driver_license'
+	]
+	
+	for idx, line in enumerate(lines, start=1):
+		line_lower = line.lower()
+		
+		# Check regex patterns
+		for pattern in pii_patterns:
+			if re.search(pattern, line_lower):
+				findings.append({
+					"line": idx,
+					"code_snippet": line,
+					"match_type": "signature",
+					"severity": "HIGH"
+				})
+				break
+		else:
+			# Check for PII keywords
+			for keyword in pii_keywords:
+				if keyword in line_lower and ('=' in line or ':' in line or 'var ' in line or 'let ' in line or 'const ' in line):
+					findings.append({
+						"line": idx,
+						"code_snippet": line,
+						"match_type": "signature",
+						"severity": "MEDIUM"
+					})
+					break
+	return findings
+
+
+def detect_phi_data(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect PHI (Protected Health Information) data exposure."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	
+	# PHI patterns
+	phi_patterns = [
+		r'["\'](medical_record|health_record)["\']',
+		r'["\'](diagnosis|medical_diagnosis)["\']',
+		r'["\'](treatment|medical_treatment)["\']',
+		r'["\'](prescription|medication)["\']',
+		r'["\'](patient_name|patient_id)["\']',
+		r'["\'](insurance|insurance_number)["\']',
+		r'["\'](medical_history|health_history)["\']',
+	]
+	
+	# PHI keywords
+	phi_keywords = [
+		'patient_data', 'medical_info', 'health_data',
+		'diagnosis', 'treatment', 'prescription',
+		'medical_record', 'health_record'
+	]
+	
+	for idx, line in enumerate(lines, start=1):
+		line_lower = line.lower()
+		
+		# Check regex patterns
+		for pattern in phi_patterns:
+			if re.search(pattern, line_lower):
+				findings.append({
+					"line": idx,
+					"code_snippet": line,
+					"match_type": "signature",
+					"severity": "HIGH"
+				})
+				break
+		else:
+			# Check for PHI keywords
+			for keyword in phi_keywords:
+				if keyword in line_lower and ('=' in line or ':' in line or 'var ' in line or 'let ' in line or 'const ' in line):
+					findings.append({
+						"line": idx,
+						"code_snippet": line,
+						"match_type": "signature",
+						"severity": "HIGH"
+					})
+					break
+	return findings
+
+
+def detect_data_exposure(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect potential data exposure vulnerabilities."""
+	findings = []
+	lines = getattr(ir, "lines", [])
+	
+	# Data exposure patterns
+	exposure_patterns = [
+		r'console\.log\s*\(',  # Console logging
+		r'print\s*\(',  # Print statements
+		r'logger\.(info|debug|error)\s*\(',  # Logging
+		r'response\.json\s*\(',  # JSON responses
+		r'JSON\.stringify\s*\(',  # JSON serialization
+		r'dump\s*\(',  # Debug dumps
+	]
+	
+	# Sensitive data in logs
+	sensitive_in_logs = [
+		'password', 'token', 'key', 'secret', 'credential',
+		'user_id', 'email', 'phone', 'ssn', 'credit_card'
+	]
+	
+	for idx, line in enumerate(lines, start=1):
+		line_lower = line.lower()
+		
+		# Check for exposure patterns
+		for pattern in exposure_patterns:
+			if re.search(pattern, line_lower):
+				# Check if sensitive data might be exposed
+				for sensitive in sensitive_in_logs:
+					if sensitive in line_lower:
+						findings.append({
+							"line": idx,
+							"code_snippet": line,
+							"match_type": "signature",
+							"severity": "HIGH"
+						})
+						break
+				else:
+					# General exposure without specific sensitive data
+					findings.append({
+						"line": idx,
+						"code_snippet": line,
+						"match_type": "signature",
+						"severity": "MEDIUM"
+					})
+				break
+	return findings
+
+
+def detect_xxe(ir: Any) -> List[Dict[str, Any]]:
+	"""Detect XML External Entity (XXE) vulnerabilities in Python code.
+
+	Heuristics:
+	- Unsafe XML parsers from lxml or ElementTree with entity expansion/DTD enabled
+	- Explicit DOCTYPE usage
+	- SAX parser enabling external entities
+	- lxml XMLParser with resolve_entities=True, load_dtd=True, no_network=False, huge_tree=True
+	"""
+	print("XXE Detector: Starting analysis")
+	findings: List[Dict[str, Any]] = []
+	lines = getattr(ir, "lines", [])
+	print(f"XXE Detector: Analyzing {len(lines)} lines")
+
+	# Precompile regexes
+	import re
+	patterns = [
+		# lxml XMLParser with dangerous options
+		re.compile(r"etree\.XMLParser\s*\(.*(resolve_entities\s*=\s*True|load_dtd\s*=\s*True|no_network\s*=\s*False).*\)", re.IGNORECASE),
+		# ElementTree XMLParser with unspecified safe settings (heuristic if DOCTYPE also present)
+		re.compile(r"xml\.etree\.ElementTree\.(XML|fromstring|parse)\s*\(", re.IGNORECASE),
+		# SAX enabling external entities
+		re.compile(r"xml\.sax\..*setFeature\s*\(.*external_(?:general|parameter)_entities.*True\)", re.IGNORECASE),
+		# DOCTYPE presence (trigger)
+		re.compile(r"<!DOCTYPE", re.IGNORECASE),
+	]
+
+	doctype_seen = False
+	for idx, line in enumerate(lines, start=1):
+		low = line.strip()
+		if not low:
+			continue
+		matched = False
+		for rx in patterns:
+			if rx.search(low):
+				matched = True
+				if "<!DOCTYPE" in low.upper():
+					doctype_seen = True
+				print(f"XXE Detector: Found pattern match on line {idx}: {line.strip()}")
+				break
+		if matched:
+			findings.append({
+				"line": idx,
+				"code_snippet": line,
+				"match_type": "signature",
+				"severity": "HIGH",
+				"vulnerability_type": "XXE",
+				"description": "Potential XXE: XML parser or document may process external entities / DTD.",
+				"recommendation": "Disable external entity resolution and DTD (e.g., resolve_entities=False, no_network=True, forbid_dtd/forbid_entities) or use defusedxml-safe parsers."
+			})
+
+	# If ElementTree usage detected and DOCTYPE seen somewhere in file, add a contextual finding
+	if doctype_seen:
+		for idx, line in enumerate(lines, start=1):
+			if re.search(r"xml\.etree\.ElementTree\.(XML|fromstring|parse)\s*\(", line, re.IGNORECASE):
+				print(f"XXE Detector: Found ElementTree + DOCTYPE pattern on line {idx}: {line.strip()}")
+				findings.append({
+					"line": idx,
+					"code_snippet": line,
+					"match_type": "signature",
+					"severity": "HIGH",
+					"vulnerability_type": "XXE",
+					"description": "Potential XXE: ElementTree may expand external entities when DOCTYPE is present.",
+					"recommendation": "Reject documents with DOCTYPE and use defusedxml or disable DTD/entity expansion."
+				})
+
+	print(f"XXE Detector: Found {len(findings)} XXE vulnerabilities")
+	return findings
+
+
+def _has_any(text: str, keywords: List[str]) -> bool:
+	return any(k in text for k in keywords)
+
+
+def _validate_ai_finding(vuln_type: str, code_snippet: str, source_text: str) -> bool:
+	if not vuln_type:
+		return False
+	text = (code_snippet or "").lower()
+	source = source_text or ""
+	if vuln_type == "XML External Entity (XXE)":
+		return _has_any(source, ["<!doctype", "entity", "xml.etree", "lxml", "xml.dom", "minidom", "sax", "defusedxml"])
+	if vuln_type == "SQL Injection":
+		return _has_any(source, ["select ", "insert ", "update ", "delete ", "execute", "query", "sql"])
+	if vuln_type == "Command Injection":
+		return _has_any(source, ["os.system", "subprocess", "popen", "runtime.getruntime().exec", "exec(", "eval("])
+	if vuln_type == "Path Traversal":
+		return _has_any(source, ["../", "..\\", "path.join", "os.path", "filepath"])
+	if vuln_type == "Cross-Site Scripting (XSS)":
+		return _has_any(source, ["innerhtml", "document.write", "dangerouslysetinnerhtml", "v-html", "res.send", "render"])
+	if vuln_type == "Race Condition":
+		return _has_any(source, ["thread", "mutex", "lock", "async", "await", "goroutine", "concurrent", "multiprocessing", "fork"])
+	if vuln_type == "Hardcoded Secret":
+		return _has_any(source, ["api_key", "secret", "password", "token", "credential", "private_key", "access_key"])
+	return True
+
+
+def detect_ai_vulnerabilities(ir: Any, ai_client: Any) -> List[Dict[str, Any]]:
+	"""Detect vulnerabilities using AI/LLM analysis."""
+	if not ai_client or not ai_client.available():
+		return []
+	
+	findings = []
+	lines = getattr(ir, "lines", [])
+	source_code = '\n'.join(lines)
+	language = getattr(ir, "language", "unknown")
+	
+	# Get file path from IR if available
+	file_path = getattr(ir, "file_path", "unknown")
+	
+	# Limit to first 2000 lines for very large files to avoid timeout
+	if len(lines) > 2000:
+		logger.info(f"[AI] detect_ai_vulnerabilities: Large file detected ({len(lines)} lines), analyzing first 2000 lines for {file_path}")
+		source_code = '\n'.join(lines[:2000])
+	
+	logger.info(f"[AI] Request: detect_ai_vulnerabilities for {file_path} (source_code_chars: {len(source_code)}, lines: {len(lines)}, language: {language})")
+	
+	# Import the prompt generation function
+	from sast_yaml_rules.ai.json_prompts import get_security_analysis_prompt, parse_ai_response
+	
+	# Generate structured prompt
+	prompt = get_security_analysis_prompt(source_code, language)
+	
+	try:
+		strict_types = os.environ.get("SAST_AI_STRICT_TYPES", "true").strip().lower() not in {"0", "false", "no"}
+		source_lower = source_code.lower()
+		response = ai_client.complete(prompt)
+		if response:
+			logger.info(f"[AI] Response: detect_ai_vulnerabilities for {file_path} (response_chars: {len(response)}, first_500_chars: {response[:500]}...)")
+			# Parse the structured response
+			parsed = parse_ai_response(response)
+			vulnerabilities = parsed.get("vulnerabilities", [])
+			
+			for vuln in vulnerabilities:
+				raw_type = str(vuln.get("type", "")).strip()
+				normalized_type, cwe_id = normalize_vuln_type(raw_type)
+				cwe_id = vuln.get("cwe_id") or cwe_id
+				if strict_types and not is_supported_vuln_type(raw_type):
+					continue
+				code_snippet = vuln.get("code_snippet", "") or ""
+				if normalized_type and not _validate_ai_finding(normalized_type, code_snippet, source_lower):
+					continue
+				if not cwe_id:
+					cwe_id = infer_cwe_id(raw_type)
+				findings.append({
+					"line": int(vuln.get("line", 1)),
+					"code_snippet": code_snippet,
+					"match_type": "ai",
+					"severity": vuln.get("severity", "MEDIUM"),
+					"vulnerability_type": normalized_type or raw_type or "Unknown",
+					"cwe_id": cwe_id,
+					"description": vuln.get("description", ""),
+					"recommendation": vuln.get("recommendation", ""),
+					"attack_vector": vuln.get("attack_vector", ""),
+					"impact": vuln.get("impact", "")
+				})
+
+			# If parsing yielded nothing, fallback to a generic AI finding using raw text
+			if not findings:
+				clean_text = response.strip()
+				if clean_text.startswith('```'):
+					clean_text = clean_text.split('\n', 1)[1] if '\n' in clean_text else clean_text
+				if clean_text.endswith('```'):
+					clean_text = clean_text.rsplit('\n', 1)[0]
+				lower_text = clean_text.lower()
+				if "vulnerabilities" in lower_text or clean_text.lstrip().startswith("{"):
+					logger.warning(f"[AI] detect_ai_vulnerabilities for {file_path}: response looked like JSON but no findings parsed")
+				else:
+					findings.append({
+						"line": 1,
+						"code_snippet": '',
+						"match_type": "ai",
+						"severity": "MEDIUM",
+						"vulnerability_type": "AI Analysis",
+						"description": clean_text[:2000],
+						"recommendation": ''
+					})
+			
+			logger.info(f"[AI] detect_ai_vulnerabilities for {file_path}: found {len(findings)} vulnerabilities")
+		else:
+			logger.warning(f"[AI] detect_ai_vulnerabilities for {file_path}: No response from AI")
+	except Exception as e:
+		logger.error(f"[AI] detect_ai_vulnerabilities error for {file_path}: {e}", exc_info=True)
+		# If AI fails, return empty results
+		pass
+	
+	return findings
+```
+
+Построчное объяснение (максимально подробно):
+L1: `from __future__ import annotations` включает отложенную обработку аннотаций типов. Это значит, что аннотации сохраняются как строки и не требуют немедленного импорта типов, что снижает риск циклических импортов и ускоряет загрузку.
+L2: Пустая строка отделяет future‑импорт от остальных импортов. Это стандартное форматирование для читабельности.
+L3: `import os` подключает модуль ОС. В этом файле он нужен для чтения переменной окружения `SAST_AI_STRICT_TYPES` в AI‑детекторе.
+L4: `import re` подключает модуль регулярных выражений. Он используется в сигнатурных правилах, поиске по шаблонам и валидации уязвимостей.
+L5: `import logging` подключает стандартный логгер Python. Далее он используется для вывода служебных сообщений AI‑детектора.
+L6: `from typing import Any, Dict, List` импортирует типы для аннотаций. Они помогают документировать ожидаемые структуры данных (IR, правила, список находок).
+L7: Пустая строка визуально отделяет блок импортов стандартной библиотеки от внутренних импортов проекта.
+L8: `from sast_yaml_rules.core.cwe import normalize_vuln_type, infer_cwe_id, is_supported_vuln_type` импортирует функции для нормализации типов уязвимостей и определения CWE. Они используются при обработке AI‑ответов.
+L9: Пустая строка отделяет импорты от инициализации логгера.
+L10: `logger = logging.getLogger("uvicorn.error")` получает логгер с именем `uvicorn.error`. Это позволяет писать сообщения в общий поток логов сервера uvicorn.
+L11: Пустая строка отделяет логгер от следующих определений.
+L12: Пустая строка добавляет визуальный отступ перед первой функцией.
+L13: `def match(ir: Any, rule: Dict[str, Any]) -> List[Dict[str, Any]]:` объявляет функцию поиска сигнатуры. Она принимает объект IR и правило, а возвращает список словарей‑находок.
+L14: Строка докстринга описывает назначение функции: поиск по сигнатурам в исходнике и по именам вызовов.
+L15: Пустая строка в докстринге отделяет описание от деталей формата правил.
+L16: Эта строка докстринга уточняет ожидаемое поле `pattern` в правиле и его тип (regex‑строка).
+L17: Эта строка докстринга поясняет формат результата: список находок с номером строки и фрагментом кода.
+L18: Закрывающие тройные кавычки завершают докстринг функции.
+L19: `pattern = rule.get("pattern")` извлекает из правила поле `pattern`. Если ключа нет, будет `None`.
+L20: `if not pattern or not isinstance(pattern, str):` проверяет, что паттерн существует и является строкой. Это защищает от некорректных правил.
+L21: `return []` возвращает пустой список находок, если паттерн отсутствует или неправильного типа.
+L22: Пустая строка отделяет проверку валидности от дальнейшей обработки.
+L23: Комментарий объясняет, что далее будет удаление пробелов по краям шаблона.
+L24: `pattern = pattern.strip()` убирает ведущие и хвостовые пробелы. Это снижает риск случайных ошибок в правилах.
+L25: `if not pattern:` проверяет, не стал ли паттерн пустым после обрезки пробелов.
+L26: `return []` прекращает обработку и возвращает пустой результат при пустом шаблоне.
+L27: Пустая строка отделяет подготовку шаблона от компиляции регулярного выражения.
+L28: `try:` начинает блок обработки исключений для безопасной компиляции regex.
+L29: `rex = re.compile(pattern)` компилирует регулярное выражение в объект `rex` для более быстрого поиска.
+L30: `except re.error as e:` ловит ошибки синтаксиса регулярных выражений.
+L31: Комментарий поясняет, что ошибка будет залогирована для отладки.
+L32: `rule_id = rule.get("id", "unknown")` получает идентификатор правила, чтобы вывести его в сообщении об ошибке.
+L33: `print(...)` выводит сообщение об ошибке regex с частью шаблона. Это помогает быстро найти проблемное правило.
+L34: `return []` при ошибке регулярки функция возвращает пустой список находок.
+L35: Пустая строка отделяет обработку regex‑ошибок от основной логики матчинга.
+L36: `findings: List[Dict[str, Any]] = []` создаёт список для накопления результатов. Аннотация подсказывает структуру элементов.
+L37: `lines = getattr(ir, "lines", [])` получает строки исходного кода из IR. Если атрибута нет, берётся пустой список.
+L38: `if not lines:` проверяет, есть ли вообще строки для анализа.
+L39: `return []` возвращает пустой список, если исходный код отсутствует.
+L40: Пустая строка отделяет инициализацию данных от поиска по всему коду.
+L41: Комментарий указывает, что дальше идёт поиск по всему исходному тексту файла.
+L42: `for idx, line in enumerate(lines, start=1):` перебирает строки кода с нумерацией с 1, чтобы совпадать с человеческими номерами строк.
+L43: `if rex.search(line):` проверяет, совпадает ли регулярка с текущей строкой.
+L44: `findings.append({...})` добавляет находку: номер строки, очищенный фрагмент кода и тип совпадения `signature`.
+L45: Пустая строка отделяет поиск по тексту файла от поиска по именам вызовов.
+L46: Комментарий поясняет, что следующий блок ищет совпадения в известных именах вызовов.
+L47: `calls = getattr(ir, "calls", [])` получает список вызовов функций/методов из IR, если он существует.
+L48: `for call in calls:` перебирает каждый объект вызова.
+L49: `name = getattr(call, "name", "")` берёт имя вызываемой функции/метода, если оно доступно.
+L50: `if name and rex.search(name):` проверяет, что имя существует и удовлетворяет regex‑шаблону.
+L51: `findings.append({...})` добавляет находку для совпадения по имени вызова: берёт `lineno` и фрагмент кода вызова.
+L52: `return findings` завершает функцию и возвращает все найденные совпадения.
+L53: Пустая строка отделяет функцию `match` от следующей функции‑детектора.
+L54: Пустая строка добавляет визуальный отступ между функциями.
+L55: `def detect_pickle_unsafe(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор небезопасного использования `pickle`.
+L56: Докстринг кратко сообщает, что функция ищет небезопасное использование pickle.
+L57: `findings = []` создаёт список результатов именно для этого детектора.
+L58: `lines = getattr(ir, "lines", [])` получает строки исходного кода из IR.
+L59: `for idx, line in enumerate(lines, start=1):` перебирает все строки файла с 1‑й строки.
+L60: `if "pickle.loads" in line and "pickle.loads" not in line.replace("pickle.loads", ""):` проверяет наличие вызова `pickle.loads`. Вторая часть условия фактически подтверждает наличие подстроки после замены (избыточная проверка, но логика всё равно оставляет только строки с `pickle.loads`).
+L61: `findings.append({` начинает добавление словаря‑находки.
+L62: `"line": idx,` сохраняет номер строки с опасным вызовом.
+L63: `"code_snippet": line,` сохраняет исходную строку как фрагмент кода.
+L64: `"match_type": "signature",` отмечает тип находки как сигнатурный.
+L65: `"severity": "HIGH"` задаёт высокий уровень серьёзности (pickle.loads может привести к RCE).
+L66: `})` закрывает словарь находки и завершает добавление в список.
+L67: `return findings` возвращает список найденных небезопасных мест.
+L68: Пустая строка отделяет детектор pickle от следующего.
+L69: Пустая строка создаёт дополнительный визуальный отступ.
+L70: `def detect_path_traversal(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор обхода путей (path traversal).
+L71: Докстринг поясняет, что функция ищет уязвимости обхода путей.
+L72: `findings = []` создаёт список находок для этого детектора.
+L73: `lines = getattr(ir, "lines", [])` получает строки исходного кода.
+L74: `for idx, line in enumerate(lines, start=1):` перебирает каждую строку с её номером.
+L75: `if ("open(" in line or "file(" in line) and ("../" in line or "..\\" in line):` ищет сочетание открытия файла и относительных переходов вверх по каталогам, что характерно для path traversal.
+L76: `findings.append({` начинает формирование словаря находки.
+L77: `"line": idx,` сохраняет номер строки с подозрительным выражением.
+L78: `"code_snippet": line,` сохраняет исходный фрагмент кода.
+L79: `"match_type": "signature",` отмечает сигнатурный тип совпадения.
+L80: `"severity": "HIGH"` задаёт высокий уровень серьёзности для потенциального обхода путей.
+L81: `})` закрывает словарь находки.
+L82: `return findings` возвращает все найденные совпадения.
+L83: Пустая строка отделяет детектор path traversal от следующего детектора.
+L84: Пустая строка добавляет визуальный разрыв между функциями.
+L85: `def detect_hardcoded_secrets(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор жёстко прописанных секретов.
+L86: Докстринг описывает цель: искать ключи API и секреты в коде.
+L87: `findings = []` инициализирует список результатов.
+L88: `lines = getattr(ir, "lines", [])` получает строки исходного кода.
+L89: `secret_patterns = [` начинает список regex‑шаблонов для секретов.
+L90: `r'["\']AKIA[0-9A-Z]{16}["\']',` шаблон ищет AWS Access Key в строгом формате (AKIA + 16 символов).
+L91: `r'["\']AKIA[A-Z0-9]+["\']',` более гибкий шаблон AWS‑ключа на случай нестандартной длины.
+L92: `r'["\'][A-Za-z0-9+/]{40}["\']',` шаблон для 40‑символьного секретного токена (например, base64‑подобные строки).
+L93: `r'["\'][A-Za-z0-9]{32}["\']',` шаблон для 32‑символьного алфавитно‑цифрового секрета.
+L94: `r'["\']sk-[A-Za-z0-9]{48}["\']',` шаблон для OpenAI ключа фиксированной длины 48.
+L95: `r'["\']sk-[A-Za-z0-9]+["\']',` более гибкий шаблон OpenAI ключа любой длины.
+L96: `r'["\'][A-Za-z0-9]{20,}["\']',` шаблон для любых длинных алфавитно‑цифровых строк длиной 20+.
+L97: `]` закрывает список regex‑паттернов.
+L98: Пустая строка отделяет блок regex‑паттернов от ключевых слов.
+L99: Комментарий поясняет, что далее будет дополнительный поиск по ключевым словам.
+L100: `secret_keywords = [` начинает список ключевых слов, указывающих на секреты.
+L101: `'API_KEY', 'SECRET', 'PASSWORD', 'TOKEN', 'CREDENTIAL',` перечисляет типичные названия для секретов.
+L102: `'PRIVATE_KEY', 'ACCESS_KEY', 'AUTH_KEY'` дополняет список другими часто встречающимися вариантами.
+L103: `]` завершает список ключевых слов.
+L104: Пустая строка отделяет подготовку данных от цикла анализа.
+L105: `for idx, line in enumerate(lines, start=1):` перебирает каждую строку исходника с нумерацией.
+L106: `line_upper = line.upper()` переводит строку в верхний регистр для нечувствительного к регистру поиска ключевых слов.
+L107: Пустая строка отделяет подготовку строки от проверки regex.
+L108: Комментарий указывает, что далее проверяются regex‑шаблоны.
+L109: `for pattern in secret_patterns:` перебирает каждый regex‑паттерн секрета.
+L110: `if re.search(pattern, line):` проверяет совпадение паттерна с текущей строкой.
+L111: `findings.append({` начинает добавление находки, если найден секрет.
+L112: `"line": idx,` сохраняет номер строки.
+L113: `"code_snippet": line,` сохраняет строку кода целиком.
+L114: `"match_type": "signature",` помечает находку как сигнатурную.
+L115: `"severity": "HIGH"` задаёт высокий риск утечки секрета.
+L116: `})` завершает словарь находки.
+L117: `break` прекращает цикл по regex‑паттернам, чтобы не добавлять дубликаты для одной строки.
+L118: `else:` это `else` цикла `for`: выполняется, если ни один regex не сработал.
+L119: Комментарий поясняет, что ниже идёт проверка по ключевым словам и присваиванию.
+L120: `for keyword in secret_keywords:` перебирает ключевые слова для более мягкой эвристики.
+L121: `if keyword in line_upper and ('=' in line or ':' in line):` ищет ключевые слова и признаки присваивания/объявления, что может означать хардкод.
+L122: `findings.append({` начинает добавление находки по ключевым словам.
+L123: `"line": idx,` сохраняет номер строки.
+L124: `"code_snippet": line,` сохраняет исходный фрагмент кода.
+L125: `"match_type": "signature",` указывает тип совпадения.
+L126: `"severity": "MEDIUM"` снижает серьёзность, так как это менее точная эвристика.
+L127: `})` завершает словарь находки.
+L128: `break` останавливает цикл по ключевым словам после первого совпадения.
+L129: `return findings` возвращает список найденных секретов.
+L130: Пустая строка отделяет предыдущий детектор от следующего блока функций.
+L131: Пустая строка добавляет дополнительный визуальный разрыв.
+L132: `def detect_command_injection(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор командной инъекции.
+L133: Докстринг говорит, что функция ищет уязвимости командной инъекции.
+L134: `findings = []` создаёт список для найденных проблем.
+L135: `lines = getattr(ir, "lines", [])` получает строки исходника для анализа.
+L136: Пустая строка визуально отделяет подготовку данных от цикла анализа.
+L137: `for idx, line in enumerate(lines, start=1):` проходит по каждой строке с 1‑й нумерацией.
+L138: Комментарий поясняет, что проверяются `exec/execSync` с шаблонными строками или конкатенацией.
+L139: `if ('exec(' in line or 'execSync(' in line) and ('`' in line or '+' in line):` проверяет запуск команды и динамическое формирование строки, что повышает риск инъекции.
+L140: `findings.append({` начинает формирование словаря находки.
+L141: `"line": idx,` записывает номер строки.
+L142: `"code_snippet": line,` записывает саму строку кода.
+L143: `"match_type": "signature",` тип находки — сигнатурный.
+L144: `"severity": "HIGH"` задаёт высокий уровень риска.
+L145: `})` закрывает словарь находки.
+L146: `return findings` возвращает результаты детектора.
+L147: Пустая строка отделяет детектор командной инъекции от следующего.
+L148: Пустая строка добавляет визуальный отступ.
+L149: `def detect_open_redirect(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор открытого редиректа.
+L150: Докстринг сообщает, что функция ищет уязвимости open redirect.
+L151: `findings = []` создаёт список находок.
+L152: `lines = getattr(ir, "lines", [])` получает строки исходного кода.
+L153: Пустая строка отделяет подготовку данных от анализа.
+L154: `for idx, line in enumerate(lines, start=1):` перебирает строки кода с номерами.
+L155: Комментарий описывает проверку редиректа с пользовательским вводом в той же строке.
+L156: `if ('redirect(' in line or 'res.redirect(' in line) and ('req.' in line or 'query.' in line):` ищет прямую передачу пользовательских данных в редирект.
+L157: `findings.append({` начинает добавление находки.
+L158: `"line": idx,` фиксирует номер строки.
+L159: `"code_snippet": line,` сохраняет исходную строку.
+L160: `"match_type": "signature",` тип — сигнатурный.
+L161: `"severity": "HIGH"` задаёт высокий риск для open redirect.
+L162: `})` закрывает словарь находки.
+L163: Комментарий поясняет, что дальше идёт проверка контекста (рядом расположенные строки).
+L164: `elif 'redirect(' in line or 'res.redirect(' in line:` если редирект есть, но без явного ввода, анализируется контекст.
+L165: Комментарий объясняет, что будет проверка предыдущих строк на наличие пользовательского ввода.
+L166: `context_start = max(0, idx - 4)` вычисляет индекс начала контекста (примерно 3 предыдущие строки, с защитой от отрицательных индексов).
+L167: `context_lines = lines[context_start:idx]` берёт срез строк перед текущей.
+L168: `context_text = ' '.join(context_lines)` объединяет контекстные строки в одну строку для поиска.
+L169: `if 'req.' in context_text or 'query.' in context_text:` проверяет, есть ли признаки пользовательского ввода в контексте.
+L170: `findings.append({` добавляет находку по контекстному совпадению.
+L171: `"line": idx,` записывает номер строки с редиректом.
+L172: `"code_snippet": line,` сохраняет код редиректа.
+L173: `"match_type": "signature",` тип совпадения.
+L174: `"severity": "HIGH"` уровень серьёзности остаётся высоким.
+L175: `})` закрывает словарь находки.
+L176: `return findings` возвращает результаты open redirect детектора.
+L177: Пустая строка отделяет детектор редиректа от следующего.
+L178: Пустая строка добавляет визуальный разрыв.
+L179: `def detect_sql_injection(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор SQL‑инъекций.
+L180: Докстринг сообщает, что функция ищет SQL‑инъекции.
+L181: `findings = []` инициализирует список результатов.
+L182: `lines = getattr(ir, "lines", [])` получает строки кода для анализа.
+L183: Пустая строка отделяет подготовку от логики.
+L184: `for idx, line in enumerate(lines, start=1):` перебирает строки по одной.
+L185: `line_upper = line.upper()` поднимает строку в верхний регистр для нечувствительного поиска SQL‑ключевых слов.
+L186: Пустая строка отделяет подготовку строки от проверки ключевых слов.
+L187: Комментарий отмечает, что дальше ищутся SQL‑ключевые слова.
+L188: `has_sql = any(keyword in line_upper for keyword in ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE'])` проверяет, выглядит ли строка как SQL‑запрос.
+L189: Пустая строка отделяет проверку SQL от анализа опасных паттернов.
+L190: `if has_sql:` выполняет дальнейший анализ только для строк, содержащих SQL‑ключевые слова.
+L191: Комментарий поясняет, что дальше проверяются опасные формы интерполяции строк.
+L192: `dangerous_patterns = [` начинает список опасных паттернов формирования SQL.
+L193: `'f"',` отмечает f‑строки с двойными кавычками в Python.
+L194: `"f'",` отмечает f‑строки с одинарными кавычками.
+L195: `'%s',` указывает на %-форматирование строк.
+L196: `'%d',` ещё один вариант %-форматирования.
+L197: `'%',` общий признак использования `%`‑форматирования.
+L198: `'+' ,` строковая конкатенация как потенциально небезопасный способ сборки SQL.
+L199: '`',` шаблонные строки в JavaScript.
+L200: `'${',` интерполяция в JS‑шаблонных строках.
+L201: `'.format(',` использование `str.format()` в Python.
+L202: `'%(',` форматирование с именованными параметрами.
+L203: `]` закрывает список опасных паттернов.
+L204: Пустая строка отделяет список паттернов от проверки.
+L205: Комментарий поясняет, что дальше проверяется наличие любого опасного паттерна в строке.
+L206: `if any(pattern in line for pattern in dangerous_patterns):` проверяет, содержит ли строка SQL и динамическую подстановку.
+L207: `findings.append({` начинает добавление находки.
+L208: `"line": idx,` сохраняет номер строки.
+L209: `"code_snippet": line,` сохраняет исходный код.
+L210: `"match_type": "signature",` указывает тип совпадения.
+L211: `"severity": "HIGH"` задаёт высокий уровень риска SQL‑инъекции.
+L212: `})` завершает добавление находки.
+L213: Комментарий указывает на дополнительную проверку `execute()` с вводом в контексте.
+L214: `elif 'execute(' in line:` проверяет, вызывается ли `execute` (часто метод драйвера БД).
+L215: Комментарий поясняет поиск пользовательского ввода в предыдущих строках.
+L216: `context_start = max(0, idx - 3)` вычисляет начало контекстного окна из нескольких строк выше.
+L217: `context_lines = lines[context_start:idx]` берёт предыдущие строки.
+L218: `context_text = ' '.join(context_lines)` объединяет контекст в одну строку для простого поиска.
+L219: `if any(pattern in context_text for pattern in dangerous_patterns):` ищет динамическую подстановку в контексте.
+L220: `findings.append({` добавляет находку по контекстной эвристике.
+L221: `"line": idx,` фиксирует номер строки `execute`.
+L222: `"code_snippet": line,` сохраняет строку вызова.
+L223: `"match_type": "signature",` тип совпадения.
+L224: `"severity": "HIGH"` высокий уровень риска.
+L225: `})` закрывает словарь находки.
+L226: `return findings` возвращает результаты SQL‑детектора.
+L227: Пустая строка отделяет SQL‑детектор от следующего.
+L228: Пустая строка добавляет визуальный отступ.
+L229: `def detect_weak_crypto(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор слабой криптографии.
+L230: Докстринг поясняет, что функция ищет слабые алгоритмы.
+L231: `findings = []` создаёт список результатов.
+L232: `lines = getattr(ir, "lines", [])` получает строки для анализа.
+L233: Пустая строка отделяет подготовку от списка алгоритмов.
+L234: `weak_algorithms = ['md5', 'sha1', 'des', 'rc4']` определяет список слабых криптоалгоритмов.
+L235: Пустая строка отделяет список алгоритмов от цикла поиска.
+L236: `for idx, line in enumerate(lines, start=1):` перебирает строки кода.
+L237: `line_lower = line.lower()` приводит строку к нижнему регистру для нечувствительного поиска.
+L238: `for algo in weak_algorithms:` перебирает каждый слабый алгоритм.
+L239: `if algo in line_lower and ('createHash' in line or 'createCipher' in line or 'createDecipher' in line):` ищет использование слабых алгоритмов в типичных криптографических API.
+L240: `findings.append({` начинает добавление находки.
+L241: `"line": idx,` сохраняет номер строки.
+L242: `"code_snippet": line,` сохраняет строку кода.
+L243: `"match_type": "signature",` обозначает сигнатурный тип.
+L244: `"severity": "MEDIUM"` задаёт средний уровень риска (слабый алгоритм, но не всегда прямая уязвимость).
+L245: `})` закрывает словарь находки.
+L246: `break` прекращает поиск по другим алгоритмам для этой строки.
+L247: `return findings` возвращает список находок по слабой криптографии.
+L248: Пустая строка отделяет детектор слабой криптографии от следующего.
+L249: Пустая строка добавляет визуальный отступ.
+L250: `def detect_pii_data(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор утечки PII (персональных данных).
+L251: Докстринг сообщает, что ищется экспозиция PII.
+L252: `findings = []` инициализирует список результатов.
+L253: `lines = getattr(ir, "lines", [])` получает строки исходника.
+L254: Пустая строка отделяет подготовку от списка паттернов.
+L255: Комментарий отмечает, что ниже идут regex‑паттерны для PII.
+L256: `pii_patterns = [` начинает список регулярных выражений для PII.
+L257: `r'["\'](ssn|social_security|ssn_number)["\']',` ищет упоминания SSN и его вариаций.
+L258: `r'["\'](credit_card|cc_number|card_number)["\']',` ищет упоминания банковских карт.
+L259: `r'["\'](passport|passport_number)["\']',` ищет упоминания паспортов.
+L260: `r'["\'](driver_license|dl_number)["\']',` ищет упоминания водительских удостоверений.
+L261: `r'["\'](phone|phone_number|mobile)["\']',` ищет упоминания телефонов.
+L262: `r'["\'](email|email_address)["\']',` ищет упоминания email‑адресов.
+L263: `r'["\'](address|home_address)["\']',` ищет упоминания адресов.
+L264: `r'["\'](dob|date_of_birth|birth_date)["\']',` ищет упоминания даты рождения.
+L265: `]` закрывает список regex‑паттернов PII.
+L266: Пустая строка отделяет regex‑паттерны от списка ключевых слов.
+L267: Комментарий отмечает, что ниже — ключевые слова в именах переменных.
+L268: `pii_keywords = [` начинает список ключевых слов, указывающих на PII.
+L269: `'user_id', 'customer_id', 'patient_id', 'employee_id',` перечисляет типичные идентификаторы персональных данных.
+L270: `'personal_info', 'private_data', 'sensitive_info',` перечисляет общие обозначения приватной информации.
+L271: `'credit_card', 'ssn', 'passport', 'driver_license'` добавляет конкретные типы PII.
+L272: `]` закрывает список ключевых слов.
+L273: Пустая строка отделяет подготовку данных от анализа строк.
+L274: `for idx, line in enumerate(lines, start=1):` перебирает каждую строку кода.
+L275: `line_lower = line.lower()` нормализует строку для нечувствительного поиска.
+L276: Пустая строка отделяет подготовку строки от проверки паттернов.
+L277: Комментарий указывает, что дальше идут проверки по regex‑паттернам.
+L278: `for pattern in pii_patterns:` перебирает каждое регулярное выражение PII.
+L279: `if re.search(pattern, line_lower):` проверяет, содержится ли PII‑паттерн в строке.
+L280: `findings.append({` начинает добавление находки с высоким риском.
+L281: `"line": idx,` сохраняет номер строки.
+L282: `"code_snippet": line,` сохраняет строку как фрагмент кода.
+L283: `"match_type": "signature",` тип совпадения — сигнатурный.
+L284: `"severity": "HIGH"` задаёт высокий уровень серьёзности (PII‑данные).
+L285: `})` завершает словарь находки.
+L286: `break` прекращает цикл по паттернам для этой строки, чтобы не дублировать находки.
+L287: `else:` это `else` цикла `for` — выполняется, если ни один regex не совпал.
+L288: Комментарий указывает на дополнительную проверку по ключевым словам и форме объявления.
+L289: `for keyword in pii_keywords:` перебирает ключевые слова PII.
+L290: `if keyword in line_lower and ('=' in line or ':' in line or 'var ' in line or 'let ' in line or 'const ' in line):` ищет ключевые слова и признаки объявления/присваивания переменной.
+L291: `findings.append({` начинает добавление находки по эвристике.
+L292: `"line": idx,` сохраняет номер строки.
+L293: `"code_snippet": line,` сохраняет исходный код.
+L294: `"match_type": "signature",` тип — сигнатурный.
+L295: `"severity": "MEDIUM"` задаёт средний риск, так как это менее точная эвристика.
+L296: `})` закрывает словарь находки.
+L297: `break` прекращает цикл по ключевым словам после первого совпадения.
+L298: `return findings` возвращает все находки по PII.
+L299: Пустая строка отделяет PII‑детектор от следующей функции.
+L300: Пустая строка добавляет визуальный отступ.
+L301: `def detect_phi_data(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор PHI (медицинских данных).
+L302: Докстринг сообщает, что функция ищет утечки защищённой медицинской информации.
+L303: `findings = []` создаёт список результатов для PHI.
+L304: `lines = getattr(ir, "lines", [])` получает строки исходника.
+L305: Пустая строка отделяет подготовку от списка паттернов.
+L306: Комментарий обозначает начало списка PHI‑паттернов.
+L307: `phi_patterns = [` начинает список regex‑паттернов PHI.
+L308: `r'["\'](medical_record|health_record)["\']',` ищет медицинские записи.
+L309: `r'["\'](diagnosis|medical_diagnosis)["\']',` ищет диагнозы.
+L310: `r'["\'](treatment|medical_treatment)["\']',` ищет лечение.
+L311: `r'["\'](prescription|medication)["\']',` ищет назначения/лекарства.
+L312: `r'["\'](patient_name|patient_id)["\']',` ищет имя/ID пациента.
+L313: `r'["\'](insurance|insurance_number)["\']',` ищет страховые данные.
+L314: `r'["\'](medical_history|health_history)["\']',` ищет историю болезни.
+L315: `]` закрывает список PHI‑паттернов.
+L316: Пустая строка отделяет паттерны от ключевых слов.
+L317: Комментарий отмечает список ключевых слов для PHI.
+L318: `phi_keywords = [` начинает список ключевых слов.
+L319: `'patient_data', 'medical_info', 'health_data',` перечисляет общие термины PHI.
+L320: `'diagnosis', 'treatment', 'prescription',` добавляет конкретные медицинские атрибуты.
+L321: `'medical_record', 'health_record'` добавляет термины медицинских записей.
+L322: `]` закрывает список ключевых слов.
+L323: Пустая строка отделяет подготовку данных от анализа строк.
+L324: `for idx, line in enumerate(lines, start=1):` перебирает строки кода.
+L325: `line_lower = line.lower()` приводит строку к нижнему регистру для поиска без учёта регистра.
+L326: Пустая строка отделяет подготовку строки от проверки паттернов.
+L327: Комментарий указывает на проверку regex‑паттернов.
+L328: `for pattern in phi_patterns:` перебирает паттерны PHI.
+L329: `if re.search(pattern, line_lower):` проверяет наличие PHI‑паттерна в строке.
+L330: `findings.append({` начинает добавление находки.
+L331: `"line": idx,` сохраняет номер строки.
+L332: `"code_snippet": line,` сохраняет исходный фрагмент.
+L333: `"match_type": "signature",` тип совпадения — сигнатурный.
+L334: `"severity": "HIGH"` задаёт высокий риск для PHI.
+L335: `})` закрывает словарь находки.
+L336: `break` прекращает дальнейший перебор паттернов для этой строки.
+L337: `else:` это `else` цикла `for`, выполняется, если паттерны не совпали.
+L338: Комментарий указывает на проверку ключевых слов.
+L339: `for keyword in phi_keywords:` перебирает ключевые слова PHI.
+L340: `if keyword in line_lower and ('=' in line or ':' in line or 'var ' in line or 'let ' in line or 'const ' in line):` ищет ключевые слова и признаки присваивания/объявления.
+L341: `findings.append({` начинает добавление находки по ключевому слову.
+L342: `"line": idx,` сохраняет номер строки.
+L343: `"code_snippet": line,` сохраняет строку кода.
+L344: `"match_type": "signature",` тип совпадения.
+L345: `"severity": "HIGH"` сохраняет высокий риск (PHI всегда чувствительны).
+L346: `})` закрывает словарь.
+L347: `break` прекращает цикл по ключевым словам после первого совпадения.
+L348: `return findings` возвращает список находок PHI.
+L349: Пустая строка отделяет PHI‑детектор от следующего.
+L350: Пустая строка добавляет визуальный отступ.
+L351: `def detect_data_exposure(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор потенциальной утечки данных через логи/вывод.
+L352: Докстринг говорит, что функция ищет возможное раскрытие данных.
+L353: `findings = []` создаёт список результатов.
+L354: `lines = getattr(ir, "lines", [])` получает строки исходника.
+L355: Пустая строка отделяет подготовку от списка паттернов.
+L356: Комментарий указывает на шаблоны утечки данных.
+L357: `exposure_patterns = [` начинает список регулярных выражений для вывода/логирования.
+L358: `r'console\.log\s*\(',` ищет вывод в console.log (JS).
+L359: `r'print\s*\(',` ищет print (Python).
+L360: `r'logger\.(info|debug|error)\s*\(',` ищет логирование через logger.
+L361: `r'response\.json\s*\(',` ищет JSON‑ответы.
+L362: `r'JSON\.stringify\s*\(',` ищет сериализацию JSON (JS).
+L363: `r'dump\s*\(',` ищет debug‑дампы.
+L364: `]` закрывает список паттернов.
+L365: Пустая строка отделяет паттерны вывода от списка чувствительных данных.
+L366: Комментарий обозначает список чувствительных слов для логов.
+L367: `sensitive_in_logs = [` начинает список чувствительных слов.
+L368: `'password', 'token', 'key', 'secret', 'credential',` перечисляет типичные секреты.
+L369: `'user_id', 'email', 'phone', 'ssn', 'credit_card'` добавляет персональные данные.
+L370: `]` закрывает список чувствительных слов.
+L371: Пустая строка отделяет подготовку списков от цикла анализа.
+L372: `for idx, line in enumerate(lines, start=1):` перебирает строки кода.
+L373: `line_lower = line.lower()` нормализует строку для поиска без учёта регистра.
+L374: Пустая строка отделяет подготовку строки от проверки паттернов.
+L375: Комментарий указывает на проверку паттернов утечки.
+L376: `for pattern in exposure_patterns:` перебирает каждый паттерн вывода/логирования.
+L377: `if re.search(pattern, line_lower):` проверяет, содержит ли строка вывод/логирование.
+L378: Комментарий поясняет, что дальше проверяется наличие чувствительных данных в этой строке.
+L379: `for sensitive in sensitive_in_logs:` перебирает слова‑индикаторы чувствительных данных.
+L380: `if sensitive in line_lower:` проверяет, упоминаются ли чувствительные данные в строке.
+L381: `findings.append({` добавляет находку с высоким риском.
+L382: `"line": idx,` сохраняет номер строки.
+L383: `"code_snippet": line,` сохраняет фрагмент кода.
+L384: `"match_type": "signature",` тип совпадения.
+L385: `"severity": "HIGH"` высокий риск утечки чувствительных данных.
+L386: `})` закрывает словарь находки.
+L387: `break` прекращает перебор чувствительных слов для этой строки.
+L388: `else:` это `else` цикла `for sensitive`; выполняется, если чувствительных слов не найдено.
+L389: Комментарий поясняет, что ниже фиксируется общий вывод без явной чувствительности.
+L390: `findings.append({` добавляет находку с более низкой серьёзностью.
+L391: `"line": idx,` записывает номер строки.
+L392: `"code_snippet": line,` сохраняет строку кода.
+L393: `"match_type": "signature",` тип совпадения.
+L394: `"severity": "MEDIUM"` средний риск для общего логирования.
+L395: `})` закрывает словарь находки.
+L396: `break` прекращает цикл по паттернам, чтобы не добавлять дубликаты.
+L397: `return findings` возвращает результаты детектора утечки данных.
+L398: Пустая строка отделяет детектор утечки данных от следующего.
+L399: Пустая строка добавляет визуальный разрыв.
+L400: `def detect_xxe(ir: Any) -> List[Dict[str, Any]]:` объявляет детектор XXE (XML External Entity).
+L401: Первая строка докстринга описывает, что ищутся XXE‑уязвимости в Python‑коде.
+L402: Пустая строка в докстринге отделяет заголовок от списка эвристик.
+L403: Строка докстринга начинает перечень эвристик.
+L404: Строка докстринга уточняет про опасные парсеры lxml/ElementTree с entity expansion/DTD.
+L405: Строка докстринга отмечает явное использование DOCTYPE.
+L406: Строка докстринга отмечает включение внешних сущностей в SAX.
+L407: Строка докстринга описывает опасные параметры XMLParser в lxml.
+L408: Закрывает докстринг функции.
+L409: `print("XXE Detector: Starting analysis")` выводит отладочное сообщение о начале анализа.
+L410: `findings: List[Dict[str, Any]] = []` создаёт список находок с аннотацией типов.
+L411: `lines = getattr(ir, "lines", [])` получает строки исходника.
+L412: `print(f"XXE Detector: Analyzing {len(lines)} lines")` выводит количество анализируемых строк для отладки.
+L413: Пустая строка отделяет подготовку данных от построения паттернов.
+L414: Комментарий указывает, что далее будут предкомпилированные regex.
+L415: `import re` повторно импортирует `re` внутри функции; это локальный импорт, но функционально дублирует верхний импорт.
+L416: `patterns = [` начинает список регулярных выражений для XXE.
+L417: Комментарий описывает паттерн для опасных опций lxml XMLParser.
+L418: `re.compile(...)` компилирует regex, ищущий XMLParser с `resolve_entities=True`, `load_dtd=True` или `no_network=False`.
+L419: Комментарий описывает паттерн для ElementTree‑парсеров.
+L420: `re.compile(...)` компилирует regex, обнаруживающий `xml.etree.ElementTree.XML/fromstring/parse`.
+L421: Комментарий описывает SAX‑паттерн с включением внешних сущностей.
+L422: `re.compile(...)` компилирует regex для `xml.sax.setFeature` с внешними сущностями.
+L423: Комментарий обозначает паттерн для DOCTYPE.
+L424: `re.compile(r"<!DOCTYPE", re.IGNORECASE),` компилирует regex для обнаружения DOCTYPE.
+L425: `]` закрывает список regex‑паттернов.
+L426: Пустая строка отделяет список паттернов от основного цикла.
+L427: `doctype_seen = False` флаг показывает, встречался ли DOCTYPE в файле.
+L428: `for idx, line in enumerate(lines, start=1):` перебирает строки кода с нумерацией.
+L429: `low = line.strip()` убирает пробелы по краям для надёжного поиска паттернов.
+L430: `if not low:` проверяет, что строка не пустая.
+L431: `continue` пропускает пустые строки.
+L432: `matched = False` вводит флаг, была ли найдена сигнатура на этой строке.
+L433: `for rx in patterns:` перебирает каждый regex‑паттерн.
+L434: `if rx.search(low):` проверяет совпадение паттерна с текущей строкой.
+L435: `matched = True` отмечает, что найдено совпадение.
+L436: `if "<!DOCTYPE" in low.upper():` проверяет наличие DOCTYPE без учёта регистра.
+L437: `doctype_seen = True` фиксирует, что DOCTYPE встретился в файле.
+L438: `print(...)` выводит отладочное сообщение о найденном совпадении.
+L439: `break` прекращает перебор паттернов после первого совпадения.
+L440: `if matched:` если на строке был найден паттерн, добавляется находка.
+L441: `findings.append({` начинает формирование словаря находки.
+L442: `"line": idx,` сохраняет номер строки.
+L443: `"code_snippet": line,` сохраняет исходный фрагмент кода.
+L444: `"match_type": "signature",` тип совпадения — сигнатурный.
+L445: `"severity": "HIGH",` высокий риск XXE.
+L446: `"vulnerability_type": "XXE",` явно указывает тип уязвимости.
+L447: `"description": "Potential XXE: XML parser or document may process external entities / DTD.",` поясняет, почему это риск.
+L448: `"recommendation": "Disable external entity resolution and DTD ...",` даёт рекомендацию по устранению.
+L449: `})` закрывает словарь находки.
+L450: Пустая строка отделяет первый проход от дополнительной контекстной проверки.
+L451: Комментарий поясняет, что если есть DOCTYPE, то ElementTree считается подозрительным.
+L452: `if doctype_seen:` выполняет дополнительный поиск, если DOCTYPE был замечен.
+L453: `for idx, line in enumerate(lines, start=1):` повторно перебирает строки файла.
+L454: `if re.search(r"xml\.etree\.ElementTree\.(XML|fromstring|parse)\s*\(", line, re.IGNORECASE):` ищет вызовы ElementTree‑парсеров.
+L455: `print(...)` выводит сообщение о контекстном совпадении.
+L456: `findings.append({` начинает добавление контекстной находки.
+L457: `"line": idx,` сохраняет номер строки.
+L458: `"code_snippet": line,` сохраняет код ElementTree‑вызова.
+L459: `"match_type": "signature",` тип совпадения.
+L460: `"severity": "HIGH",` высокий риск при наличии DOCTYPE.
+L461: `"vulnerability_type": "XXE",` тип уязвимости XXE.
+L462: `"description": "Potential XXE: ElementTree may expand external entities when DOCTYPE is present.",` объясняет контекстный риск.
+L463: `"recommendation": "Reject documents with DOCTYPE ...",` даёт рекомендацию по защите.
+L464: `})` закрывает словарь находки.
+L465: Пустая строка отделяет контекстную проверку от финального лога.
+L466: `print(f"XXE Detector: Found {len(findings)} XXE vulnerabilities")` выводит итоговое количество найденных XXE.
+L467: `return findings` возвращает результаты XXE‑детектора.
+L468: Пустая строка отделяет XXE‑детектор от вспомогательных функций.
+L469: Пустая строка добавляет визуальный отступ.
+L470: `def _has_any(text: str, keywords: List[str]) -> bool:` объявляет вспомогательную функцию, проверяющую наличие любого ключевого слова в тексте.
+L471: `return any(k in text for k in keywords)` возвращает `True`, если хотя бы одно ключевое слово встречается в строке.
+L472: Пустая строка отделяет вспомогательную функцию от следующей.
+L473: Пустая строка создаёт дополнительный разрыв.
+L474: `def _validate_ai_finding(vuln_type: str, code_snippet: str, source_text: str) -> bool:` объявляет валидацию AI‑находки по типу уязвимости и содержанию исходника.
+L475: `if not vuln_type:` проверяет, что тип уязвимости не пустой.
+L476: `return False` возвращает `False`, если тип отсутствует, чтобы отбрасывать некорректные находки.
+L477: `text = (code_snippet or "").lower()` нормализует фрагмент кода в нижний регистр для дальнейших проверок.
+L478: `source = source_text or ""` гарантирует, что исходный текст — строка, даже если вход `None`.
+L479: `if vuln_type == "XML External Entity (XXE)":` проверяет конкретный тип уязвимости XXE.
+L480: `return _has_any(source, [...])` убеждается, что в исходнике есть признаки XML/DTD, иначе находка считается сомнительной.
+L481: `if vuln_type == "SQL Injection":` ветка для SQL‑инъекции.
+L482: `return _has_any(source, [...])` требует наличия SQL‑ключевых слов или методов в исходнике.
+L483: `if vuln_type == "Command Injection":` ветка для командной инъекции.
+L484: `return _has_any(source, [...])` проверяет наличие системных вызовов (`os.system`, `subprocess`, `exec`, `eval`).
+L485: `if vuln_type == "Path Traversal":` ветка для обхода путей.
+L486: `return _has_any(source, [...])` ищет признаки работы с путями (`../`, `os.path`, `path.join`).
+L487: `if vuln_type == "Cross-Site Scripting (XSS)":` ветка для XSS.
+L488: `return _has_any(source, [...])` проверяет наличие потенциально опасных HTML‑вставок (innerHTML, document.write и т.д.).
+L489: `if vuln_type == "Race Condition":` ветка для гонок.
+L490: `return _has_any(source, [...])` ищет признаки конкурентности (threads, locks, async).
+L491: `if vuln_type == "Hardcoded Secret":` ветка для хардкод‑секретов.
+L492: `return _has_any(source, [...])` ищет типичные ключевые слова для секретов в исходнике.
+L493: `return True` по умолчанию разрешает находку, если тип не требует специальной валидации.
+L494: Пустая строка отделяет функцию валидации от AI‑детектора.
+L495: `def detect_ai_vulnerabilities(ir: Any, ai_client: Any) -> List[Dict[str, Any]]:` объявляет детектор уязвимостей через AI/LLM.
+L496: Докстринг сообщает, что анализ делается с использованием AI.
+L497: `if not ai_client or not ai_client.available():` проверяет, доступен ли AI‑клиент.
+L498: `return []` возвращает пустой результат, если AI недоступен.
+L499: Пустая строка отделяет проверку доступности от основной логики.
+L500: `findings = []` создаёт список результатов AI‑анализа.
+L501: `lines = getattr(ir, "lines", [])` получает строки исходного кода.
+L502: `source_code = '\n'.join(lines)` собирает исходник в одну строку для передачи в AI.
+L503: `language = getattr(ir, "language", "unknown")` получает язык файла, если он известен.
+L504: Пустая строка отделяет подготовку данных от получения пути файла.
+L505: Комментарий говорит, что дальше берётся путь файла из IR.
+L506: `file_path = getattr(ir, "file_path", "unknown")` извлекает путь, если он есть.
+L507: Пустая строка отделяет путь от лимита на большие файлы.
+L508: Комментарий поясняет ограничение длины файла для AI‑анализа.
+L509: `if len(lines) > 2000:` проверяет, слишком ли большой файл.
+L510: `logger.info(...)` логирует, что анализируется только первые 2000 строк.
+L511: `source_code = '\n'.join(lines[:2000])` ограничивает текст первыми 2000 строками.
+L512: Пустая строка отделяет ограничение от основного логирования запроса.
+L513: `logger.info(...)` пишет в лог параметры запроса (размер кода, число строк, язык).
+L514: Пустая строка отделяет логирование от импорта функций промпта.
+L515: Комментарий поясняет импорт генератора промпта и парсера ответа.
+L516: `from sast_yaml_rules.ai.json_prompts import get_security_analysis_prompt, parse_ai_response` импортирует функции для формирования промпта и разбора ответа.
+L517: Пустая строка отделяет импорт от генерации промпта.
+L518: Комментарий указывает, что дальше создаётся структурированный промпт.
+L519: `prompt = get_security_analysis_prompt(source_code, language)` создаёт промпт с учётом кода и языка.
+L520: Пустая строка отделяет подготовку промпта от блока `try`.
+L521: `try:` начинает блок обработки возможных ошибок AI‑вызова.
+L522: `strict_types = os.environ.get("SAST_AI_STRICT_TYPES", "true").strip().lower() not in {"0", "false", "no"}` читает флаг строгой фильтрации типов уязвимостей из окружения.
+L523: `source_lower = source_code.lower()` готовит нижний регистр исходника для быстрой проверки ключевых слов.
+L524: `response = ai_client.complete(prompt)` отправляет промпт в AI‑клиент и получает ответ.
+L525: `if response:` продолжает обработку, только если ответ не пустой.
+L526: `logger.info(...)` логирует размер ответа и первые 500 символов для отладки.
+L527: Комментарий поясняет, что дальше будет разбор структурированного ответа.
+L528: `parsed = parse_ai_response(response)` разбирает AI‑ответ в структуру данных (ожидается JSON‑подобный формат).
+L529: `vulnerabilities = parsed.get("vulnerabilities", [])` извлекает список уязвимостей из ответа.
+L530: Пустая строка отделяет получение списка от перебора.
+L531: `for vuln in vulnerabilities:` перебирает каждую найденную AI‑уязвимость.
+L532: `raw_type = str(vuln.get("type", "")).strip()` берёт тип уязвимости и нормализует как строку без пробелов.
+L533: `normalized_type, cwe_id = normalize_vuln_type(raw_type)` нормализует тип и получает CWE, если возможно.
+L534: `cwe_id = vuln.get("cwe_id") or cwe_id` предпочитает CWE из ответа, иначе использует вычисленный.
+L535: `if strict_types and not is_supported_vuln_type(raw_type):` фильтрует неизвестные типы, если включён строгий режим.
+L536: `continue` пропускает неподдерживаемую уязвимость.
+L537: `code_snippet = vuln.get("code_snippet", "") or ""` извлекает фрагмент кода и гарантирует строковый тип.
+L538: `if normalized_type and not _validate_ai_finding(normalized_type, code_snippet, source_lower):` отбрасывает находки, которые не подтверждаются текстом исходника.
+L539: `continue` пропускает неподтверждённую находку.
+L540: `if not cwe_id:` проверяет, что CWE всё ещё не определён.
+L541: `cwe_id = infer_cwe_id(raw_type)` пытается вывести CWE по сырому типу.
+L542: `findings.append({` начинает формирование финальной находки.
+L543: `"line": int(vuln.get("line", 1)),` берёт номер строки из AI‑ответа и приводит к `int`.
+L544: `"code_snippet": code_snippet,` сохраняет фрагмент кода.
+L545: `"match_type": "ai",` помечает источник находки как AI‑анализ.
+L546: `"severity": vuln.get("severity", "MEDIUM"),` берёт серьёзность из ответа или ставит MEDIUM по умолчанию.
+L547: `"vulnerability_type": normalized_type or raw_type or "Unknown",` выбирает нормализованный тип, иначе сырой, иначе `Unknown`.
+L548: `"cwe_id": cwe_id,` записывает CWE‑идентификатор.
+L549: `"description": vuln.get("description", ""),` сохраняет описание уязвимости.
+L550: `"recommendation": vuln.get("recommendation", ""),` сохраняет рекомендации по исправлению.
+L551: `"attack_vector": vuln.get("attack_vector", ""),` сохраняет вектор атаки (если есть).
+L552: `"impact": vuln.get("impact", "")` сохраняет оценку влияния/ущерба.
+L553: `})` закрывает словарь находки.
+L554: Пустая строка отделяет основной разбор от fallback‑логики.
+L555: Комментарий поясняет, что если парсинг не дал результатов, будет запасной путь.
+L556: `if not findings:` проверяет, что список находок пуст.
+L557: `clean_text = response.strip()` очищает ответ от пробелов по краям.
+L558: `if clean_text.startswith('```'):` проверяет, начинается ли ответ с маркера кодового блока.
+L559: `clean_text = clean_text.split('\n', 1)[1] if '\n' in clean_text else clean_text` убирает первую строку с ```.
+L560: `if clean_text.endswith('```'):` проверяет, заканчивается ли ответ маркером кодового блока.
+L561: `clean_text = clean_text.rsplit('\n', 1)[0]` убирает последнюю строку с ```.
+L562: `lower_text = clean_text.lower()` готовит нижний регистр для проверки содержимого.
+L563: `if "vulnerabilities" in lower_text or clean_text.lstrip().startswith("{"):` определяет, похоже ли содержание на JSON, но без распознанных находок.
+L564: `logger.warning(...)` логирует предупреждение о подозрительном, но непарсируемом ответе.
+L565: `else:` если текст не похож на JSON, он трактуется как свободное описание.
+L566: `findings.append({` добавляет обобщённую AI‑находку с текстом ответа.
+L567: `"line": 1,` ставит линию 1 как заглушку (точного места нет).
+L568: `"code_snippet": '',` оставляет фрагмент кода пустым.
+L569: `"match_type": "ai",` помечает находку как AI‑результат.
+L570: `"severity": "MEDIUM",` задаёт средний уровень риска по умолчанию.
+L571: `"vulnerability_type": "AI Analysis",` указывает тип как общее AI‑заключение.
+L572: `"description": clean_text[:2000],` сохраняет до 2000 символов текста как описание.
+L573: `"recommendation": ''` оставляет рекомендацию пустой, так как её нет в ответе.
+L574: `})` закрывает словарь обобщённой находки.
+L575: Пустая строка отделяет fallback‑логику от финального логирования.
+L576: `logger.info(...)` логирует число найденных AI‑уязвимостей.
+L577: `else:` ветка, когда `response` пустой.
+L578: `logger.warning(...)` пишет предупреждение, что AI не вернул ответ.
+L579: `except Exception as e:` перехватывает любые ошибки при AI‑анализе.
+L580: `logger.error(..., exc_info=True)` логирует ошибку с трассировкой стека.
+L581: Комментарий поясняет, что при ошибке AI‑анализ возвращает пустой результат.
+L582: `pass` ничего не делает, позволяя функции продолжить и вернуть пустой список.
+L583: Пустая строка отделяет обработку ошибок от возврата.
+L584: `return findings` возвращает список находок (возможно, пустой), завершая AI‑детектор.

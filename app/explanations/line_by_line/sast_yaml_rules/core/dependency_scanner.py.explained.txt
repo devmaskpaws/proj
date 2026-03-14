@@ -1,0 +1,1273 @@
+sast_yaml_rules/core/dependency_scanner.py — построчное объяснение (первая часть, максимально подробно, русский)
+
+Код файла (фрагмент, для полной версии продолжу позже):
+```python
+"""
+Dependency vulnerability scanner for various package managers.
+Supports npm, pip, composer, maven, gradle, go modules, etc.
+Also scans configuration files (Dockerfile, Kubernetes, Terraform) using AI.
+"""
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+from typing import Dict, List, Optional, Any, Tuple
+from dataclasses import dataclass
+from datetime import datetime
+import requests
+
+
+@dataclass
+class DependencyVulnerability:
+    """Represents a vulnerability in a dependency."""
+    package_name: str
+    version: str
+    vulnerability_id: str
+    severity: str
+    description: str
+    cve_id: Optional[str] = None
+    cwe_id: Optional[str] = None
+    cvss_score: Optional[float] = None
+    affected_versions: Optional[str] = None
+    fixed_version: Optional[str] = None
+    references: List[str] = None
+    package_manager: str = "unknown"
+
+
+class DependencyScanner:
+    """Main class for scanning dependencies for vulnerabilities."""
+    
+    def __init__(self):
+        self.vulnerability_dbs = {
+            "npm": "https://registry.npmjs.org/-/npm/v1/security/advisories",
+            "pip": "https://pypi.org/pypi/{}/json",  # PyPI doesn't have direct vuln API
+            "composer": "https://packagist.org/packages/{}.json",
+            "maven": "https://search.maven.org/solrsearch/select",
+            "gradle": "https://search.maven.org/solrsearch/select",  # Same as Maven
+            "go": "https://pkg.go.dev/{}/@v/{}",
+            "nuget": "https://api.nuget.org/v3-flatcontainer/{}/index.json",
+            "cargo": "https://crates.io/api/v1/crates/{}"
+        }
+        
+        self.vuln_dbs = {
+            "cve": "https://cve.mitre.org/cgi-bin/cvekey.cgi?keyword={}",
+            "nvd": "https://nvd.nist.gov/vuln/detail/{}",
+            "osv": "https://osv.dev/vulnerability/{}"
+        }
+
+    def scan_directory(self, directory: str, ai_client: Optional[Any] = None) -> List[DependencyVulnerability]:
+        """Scan a directory for dependency vulnerabilities and configuration file issues."""
+        vulnerabilities = []
+        
+        package_managers = self._detect_package_managers(directory)
+        
+        for pm in package_managers:
+            try:
+                pm_vulns = self._scan_package_manager(directory, pm)
+                vulnerabilities.extend(pm_vulns)
+            except Exception as e:
+                print(f"Error scanning {pm} dependencies: {e}")
+                continue
+        
+        config_ai_enabled = os.environ.get("SAST_AI_CONFIG_SCAN_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
+        if ai_client and ai_client.available() and config_ai_enabled:
+            try:
+                config_vulns = self._scan_config_files(directory, ai_client)
+                vulnerabilities.extend(config_vulns)
+            except Exception as e:
+                print(f"Error scanning configuration files: {e}")
+
+        dep_ai_enabled = os.environ.get("SAST_AI_DEP_SCAN_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
+        if ai_client and ai_client.available() and dep_ai_enabled:
+            try:
+                dep_manifest_vulns = self._scan_dependency_manifests(directory, ai_client)
+                vulnerabilities.extend(dep_manifest_vulns)
+            except Exception as e:
+                print(f"Error scanning dependency manifests: {e}")
+        
+        return vulnerabilities
+
+    def _detect_package_managers(self, directory: str) -> List[str]:
+        """Detect which package managers are used in the directory."""
+        package_managers = []
+        
+        pm_files = {
+            "npm": ["package.json", "package-lock.json", "yarn.lock"],
+            "pip": ["requirements.txt", "Pipfile", "pyproject.toml", "setup.py"],
+            "composer": ["composer.json", "composer.lock"],
+            "maven": ["pom.xml"],
+            "gradle": ["build.gradle", "build.gradle.kts"],
+            "go": ["go.mod", "go.sum"],
+            "nuget": ["packages.config", "*.csproj", "*.sln"],
+            "cargo": ["Cargo.toml", "Cargo.lock"]
+        }
+        
+        for pm, files in pm_files.items():
+            for file_pattern in files:
+                if file_pattern.startswith("*"):
+                    import glob
+                    if glob.glob(os.path.join(directory, file_pattern)):
+                        package_managers.append(pm)
+                        break
+                else:
+                    if os.path.exists(os.path.join(directory, file_pattern)):
+                        package_managers.append(pm)
+                        break
+        
+        return list(set(package_managers))
+```
+
+Построчное объяснение (максимально подробно для этого фрагмента):
+L1-L4: Модуль начинается с многострочного докстринга, описывающего назначение: сканирует зависимости разных пакетных менеджеров и добавочно использует AI для конфигурационных файлов (Docker/Kubernetes/Terraform).
+L6: `import json` подключает сериализацию/десериализацию, необходимую для парсинга вывода внешних инструментов и API-вызовов.
+L7: `import os` используется для работы с файловой системой, чтения переменных окружения и построения путей.
+L8: `import re` нужен для шаблонных проверок, включая парсинг строки и поиск версии.
+L9: `import subprocess` используется для вызова внешних CLI-инструментов (npm audit, safety, dependency-check и др.).
+L10: `import tempfile` предоставляет временные файлы/папки, если требуется промежуточное хранение результатов анализа.
+L11: `from typing import ... Tuple` импортирует типы коллекций и комбинированных структур для аннотаций внутри класса.
+L12: `from dataclasses import dataclass` включает декоратор для простого определения вспомогательного класса `DependencyVulnerability`.
+L13: `from datetime import datetime` используется для дополнительной временной метаинформации (в более поздней части файла, пока не встретилось).
+L14: `import requests` подключает HTTP-клиент для обращения к внешним сервисам (OSV, API баз данных и т.д.).
+L17-L32: `@dataclass` и класс `DependencyVulnerability` хранят стандартные поля описания найденной уязвимости: имя пакета, версия, ID уязвимости, severity, описание, ссылки на CVE/CWE, CVSS, версии, фикс и список ресурсов (`references`). По умолчанию `references` и `package_manager` задаются значениями `None` и `"unknown"`.
+L35-L37: `DependencyScanner` — главный класс, отвечающий за сканирование имени каталога.
+L39-L50: В `__init__` строится словарь `vulnerability_dbs` с URL для разных менеджеров (npm, pip, composer, maven, gradle, go, nuget, cargo); используется для ручных проверок.
+L52-L57: Также инициализируется `self.vuln_dbs` с URL для CVE, NVD и OSV, которые могут использоваться для получения деталей уязвимостей по идентификаторам.
+L59-L78: `scan_directory` основная функция: собирает список менеджеров через `_detect_package_managers`, вызывает `_scan_package_manager` для каждого, агрегирует результаты, а затем опционально запускает AI-сканирование конфигураций и манифестов при наличии клиента и соответствующих флагов окружения.
+L80-L93: `_detect_package_managers` перебирает заранее заданный список файлов для каждого менеджера, включая wildcard `*.csproj` и `*.sln`. Для шаблонов применяется `glob.glob`, иначе проверяется `os.path.exists`. Найденные менеджеры возвращаются как уникальный список.
+
+--- продолжение ---
+
+Код файла (последующие блоки):
+```python
+    def _detect_dependency_manifests(self, directory: str) -> List[Tuple[str, str]]:
+        """Detect dependency manifest files to scan with AI."""
+        manifest_files = []
+        ignore_dirs = {"node_modules", ".venv", "venv", ".git", "dist", "build", "vendor"}
+        manifests = {
+            "npm": ["package.json"],
+            "pip": ["requirements.txt", "Pipfile", "pyproject.toml"],
+            "composer": ["composer.json"],
+            "maven": ["pom.xml"],
+            "gradle": ["build.gradle", "build.gradle.kts"],
+            "go": ["go.mod"],
+            "nuget": ["packages.config", "*.csproj"],
+            "cargo": ["Cargo.toml"],
+        }
+        import glob
+
+        def _should_skip(path: str) -> bool:
+            parts = set(path.split(os.sep))
+            return bool(parts & ignore_dirs)
+
+        for manifest_type, patterns in manifests.items():
+            for pattern in patterns:
+                if "*" in pattern:
+                    search_pattern = os.path.join(directory, "**", pattern)
+                    matches = glob.glob(search_pattern, recursive=True)
+                    for match in matches:
+                        if not os.path.isfile(match) or _should_skip(match):
+                            continue
+                        manifest_files.append((match, manifest_type))
+                else:
+                    exact_path = os.path.join(directory, pattern)
+                    if os.path.isfile(exact_path) and not _should_skip(exact_path):
+                        manifest_files.append((exact_path, manifest_type))
+                    else:
+                        search_pattern = os.path.join(directory, "**", pattern)
+                        matches = glob.glob(search_pattern, recursive=True)
+                        for match in matches:
+                            if not os.path.isfile(match) or _should_skip(match):
+                                continue
+                            manifest_files.append((match, manifest_type))
+        seen = set()
+        unique = []
+        for path, mtype in manifest_files:
+            key = (path, mtype)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append((path, mtype))
+        return unique
+
+    def _scan_package_manager(self, directory: str, package_manager: str) -> List[DependencyVulnerability]:
+        """Scan dependencies for a specific package manager."""
+        if package_manager == "npm":
+            return self._scan_npm(directory)
+        elif package_manager == "pip":
+            return self._scan_pip(directory)
+        elif package_manager == "composer":
+            return self._scan_composer(directory)
+        elif package_manager == "maven":
+            return self._scan_maven(directory)
+        elif package_manager == "gradle":
+            return self._scan_gradle(directory)
+        elif package_manager == "go":
+            return self._scan_go(directory)
+        elif package_manager == "nuget":
+            return self._scan_nuget(directory)
+        elif package_manager == "cargo":
+            return self._scan_cargo(directory)
+        else:
+            return []
+
+    def _scan_npm(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan npm dependencies for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            result = subprocess.run(
+                ["npm", "audit", "--json"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=60
+            )
+            
+            if result.returncode == 0:
+                audit_data = json.loads(result.stdout)
+                vulnerabilities.extend(self._parse_npm_audit(audit_data))
+            else:
+                vulnerabilities.extend(self._scan_npm_manual(directory))
+                
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+            vulnerabilities.extend(self._scan_npm_manual(directory))
+        
+        return vulnerabilities
+
+    def _parse_npm_audit(self, audit_data: Dict[str, Any]) -> List[DependencyVulnerability]:
+        """Parse npm audit output."""
+        vulnerabilities = []
+        
+        for vuln_id, vuln_data in audit_data.get("vulnerabilities", {}).items():
+            for finding in vuln_data.get("via", []):
+                if isinstance(finding, dict) and "title" in finding:
+                    vuln = DependencyVulnerability(
+                        package_name=vuln_id,
+                        version=vuln_data.get("range", "unknown"),
+                        vulnerability_id=finding.get("id", vuln_id),
+                        severity=self._normalize_severity(finding.get("severity", "medium")),
+                        description=finding.get("title", ""),
+                        cve_id=finding.get("cwe", ""),
+                        affected_versions=vuln_data.get("range", ""),
+                        fixed_version=vuln_data.get("fixAvailable", {}).get("version", ""),
+                        references=finding.get("url", "").split(",") if finding.get("url") else [],
+                        package_manager="npm"
+                    )
+                    vulnerabilities.append(vuln)
+        
+        return vulnerabilities
+
+    def _scan_npm_manual(self, directory: str) -> List[DependencyVulnerability]:
+        """Manually scan npm dependencies by parsing package.json."""
+        vulnerabilities = []
+        
+        package_json_path = os.path.join(directory, "package.json")
+        if not os.path.exists(package_json_path):
+            return vulnerabilities
+        
+        try:
+            with open(package_json_path, 'r', encoding='utf-8') as f:
+                package_data = json.load(f)
+            
+            all_deps = {}
+            all_deps.update(package_data.get("dependencies", {}))
+            all_deps.update(package_data.get("devDependencies", {}))
+            all_deps.update(package_data.get("peerDependencies", {}))
+            
+            for package_name, version in all_deps.items():
+                vulns = self._check_npm_vulnerability(package_name, version)
+                vulnerabilities.extend(vulns)
+                
+        except (json.JSONDecodeError, IOError) as e:
+            print(f"Error parsing package.json: {e}")
+        
+        return vulnerabilities
+```
+
+Объяснения для этого блока:
+L1-L37: `_detect_dependency_manifests` собирает все файлы манифестов для возможного AI-анализа, фильтруя игнорируемые директории; использует `glob` для шаблонов и добавляет только уникальные пары (путь+тип).
+L39-L47: `_scan_package_manager` переключается по названию менеджера и вызывает соответствующий метод; если неизвестный менеджер, возвращает пустой список.
+L49-L72: `_scan_npm` сначала пытается вызвать `npm audit --json`; при успехе парсит результат функцией `_parse_npm_audit`, иначе переходит к ручному парсингу `package.json`, а также ловит исключения (таймаут, отсутсвие `npm`, ошибки JSON) и в этом случае также идёт в `_scan_npm_manual`.
+L74-L92: `_parse_npm_audit` превращает структуру `vulnerabilities` из `npm audit` в список `DependencyVulnerability`, нормализуя серьёзность и собирая ссылки/версии/фикс.
+L94-L121: `_scan_npm_manual` читает `package.json`, объединяет `dependencies`, `devDependencies` и `peerDependencies`, и для каждого пакета делает запрос в OSV через `_check_npm_vulnerability`; ошибки чтения логируются.
+
+--- продолжение (вторая часть) ---
+
+Код файла (продолжение):
+```python
+    def _check_npm_vulnerability(self, package_name: str, version: str) -> List[DependencyVulnerability]:
+        """Check a specific npm package for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            response = requests.post(
+                "https://api.osv.dev/v1/query",
+                json={
+                    "package": {
+                        "name": package_name,
+                        "ecosystem": "npm"
+                    },
+                    "version": version
+                },
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                for vuln in data.get("vulns", []):
+                    vuln_obj = DependencyVulnerability(
+                        package_name=package_name,
+                        version=version,
+                        vulnerability_id=vuln.get("id", ""),
+                        severity=self._normalize_severity(vuln.get("severity", [{}])[0].get("score", "medium")),
+                        description=vuln.get("summary", ""),
+                        cve_id=vuln.get("aliases", [""])[0] if vuln.get("aliases") else None,
+                        affected_versions=str(vuln.get("affected", [])),
+                        references=vuln.get("references", []),
+                        package_manager="npm"
+                    )
+                    vulnerabilities.append(vuln_obj)
+                    
+        except requests.RequestException as e:
+            print(f"Error checking npm vulnerability for {package_name}: {e}")
+        
+        return vulnerabilities
+
+    def _scan_pip(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan pip dependencies for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            result = subprocess.run(
+                ["safety", "check", "--json"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=60
+            )
+            
+            if result.returncode == 0:
+                safety_data = json.loads(result.stdout)
+                vulnerabilities.extend(self._parse_safety_output(safety_data))
+            else:
+                vulnerabilities.extend(self._scan_pip_manual(directory))
+                
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+            vulnerabilities.extend(self._scan_pip_manual(directory))
+        
+        return vulnerabilities
+
+    def _parse_safety_output(self, safety_data: List[Dict[str, Any]]) -> List[DependencyVulnerability]:
+        """Parse safety tool output."""
+        vulnerabilities = []
+        
+        for vuln in safety_data:
+            vuln_obj = DependencyVulnerability(
+                package_name=vuln.get("package_name", ""),
+                version=vuln.get("installed_version", ""),
+                vulnerability_id=vuln.get("vulnerability_id", ""),
+                severity=self._normalize_severity(vuln.get("severity", "medium")),
+                description=vuln.get("advisory", ""),
+                cve_id=vuln.get("cve", ""),
+                affected_versions=vuln.get("specs", ""),
+                fixed_version=vuln.get("fixed_version", ""),
+                references=vuln.get("more_info_url", "").split(",") if vuln.get("more_info_url") else [],
+                package_manager="pip"
+            )
+            vulnerabilities.append(vuln_obj)
+        
+        return vulnerabilities
+
+    def _scan_pip_manual(self, directory: str) -> List[DependencyVulnerability]:
+        """Manually scan pip dependencies."""
+        vulnerabilities = []
+        
+        req_files = ["requirements.txt", "requirements-dev.txt", "requirements-prod.txt"]
+        
+        for req_file in req_files:
+            req_path = os.path.join(directory, req_file)
+            if os.path.exists(req_path):
+                try:
+                    with open(req_path, 'r', encoding='utf-8') as f:
+                        for line in f:
+                            line = line.strip()
+                            if line and not line.startswith('#'):
+                                package_name, version = self._parse_pip_requirement(line)
+                                if package_name:
+                                    vulns = self._check_pip_vulnerability(package_name, version)
+                                    vulnerabilities.extend(vulns)
+                except IOError as e:
+                    print(f"Error reading {req_file}: {e}")
+        
+        return vulnerabilities
+
+    def _parse_pip_requirement(self, line: str) -> Tuple[str, str]:
+        """Parse a pip requirement line."""
+        line = line.split('#')[0].strip()
+        
+        if '==' in line:
+            package_name, version = line.split('==', 1)
+        elif '>=' in line:
+            package_name, version = line.split('>=', 1)
+        elif '<=' in line:
+            package_name, version = line.split('<=', 1)
+        elif '>' in line:
+            package_name, version = line.split('>', 1)
+        elif '<' in line:
+            package_name, version = line.split('<', 1)
+        elif '~=' in line:
+            package_name, version = line.split('~=', 1)
+        else:
+            package_name = line
+            version = "latest"
+        
+        return package_name.strip(), version.strip()
+```
+
+Объяснения:
+L1-L35: `_check_npm_vulnerability` обращается к API OSV, конструирует запрос по имени и версии, нормализует серьёзности, собирает CVE/алиасы и ссылки; ошибки HTTP логируются.
+L37-L61: `_scan_pip` сначала пробует CLI `safety`; при успешном JSON-ответе парсит данные, иначе переходит к ручному сканированию.
+L63-L83: `_parse_safety_output` создаёт `DependencyVulnerability` из структурного ответа Safety, включая `references`.
+L85-L108: `_scan_pip_manual` перебирает типичные requirements-файлы, игнорирует комментарии, парсит имя+версию через `_parse_pip_requirement` и проверяет каждую зависимость.
+L110-L129: `_parse_pip_requirement` поддерживает несколько синтаксисов (`==`, `>=`, `<=`, `>`, `<`, `~=`) и по умолчанию ставит `latest`.
+
+--- продолжение (composer/maven/go/nuget/cargo и OSV) ---
+
+Код файла  (по функциям):
+```python
+    def _scan_composer(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan Composer dependencies for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            result = subprocess.run(
+                ["composer", "audit", "--format=json"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=60
+            )
+            
+            if result.returncode == 0:
+                audit_data = json.loads(result.stdout)
+                vulnerabilities.extend(self._parse_composer_audit(audit_data))
+            else:
+                vulnerabilities.extend(self._scan_composer_manual(directory))
+                
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+            vulnerabilities.extend(self._scan_composer_manual(directory))
+        
+        return vulnerabilities
+
+    def _parse_composer_audit(self, audit_data: Dict[str, Any]) -> List[DependencyVulnerability]:
+        """Parse Composer audit output."""
+        vulnerabilities = []
+        
+        for vuln in audit_data.get("advisories", []):
+            vuln_obj = DependencyVulnerability(
+                package_name=vuln.get("packageName", ""),
+                version=vuln.get("version", ""),
+                vulnerability_id=vuln.get("advisoryId", ""),
+                severity=self._normalize_severity(vuln.get("severity", "medium")),
+                description=vuln.get("title", ""),
+                cve_id=vuln.get("cve", ""),
+                affected_versions=vuln.get("affectedVersions", ""),
+                fixed_version=vuln.get("link", ""),
+                references=vuln.get("link", "").split(",") if vuln.get("link") else [],
+                package_manager="composer"
+            )
+            vulnerabilities.append(vuln_obj)
+        
+        return vulnerabilities
+
+    def _scan_composer_manual(self, directory: str) -> List[DependencyVulnerability]:
+        """Manually scan Composer dependencies."""
+        vulnerabilities = []
+        
+        composer_json_path = os.path.join(directory, "composer.json")
+        if not os.path.exists(composer_json_path):
+            return vulnerabilities
+        
+        try:
+            with open(composer_json_path, 'r', encoding='utf-8') as f:
+                composer_data = json.load(f)
+            
+            all_deps = {}
+            all_deps.update(composer_data.get("require", {}))
+            all_deps.update(composer_data.get("require-dev", {}))
+            
+            for package_name, version in all_deps.items():
+                vulns = self._check_composer_vulnerability(package_name, version)
+                vulnerabilities.extend(vulns)
+                
+        except (json.JSONDecodeError, IOError) as e:
+            print(f"Error parsing composer.json: {e}")
+        
+        return vulnerabilities
+
+    def _check_composer_vulnerability(self, package_name: str, version: str) -> List[DependencyVulnerability]:
+        """Check a specific Composer package for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            response = requests.post(
+                "https://api.osv.dev/v1/query",
+                json={
+                    "package": {
+                        "name": package_name,
+                        "ecosystem": "Packagist"
+                    },
+                    "version": version
+                },
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                for vuln in data.get("vulns", []):
+                    vuln_obj = DependencyVulnerability(
+                        package_name=package_name,
+                        version=version,
+                        vulnerability_id=vuln.get("id", ""),
+                        severity=self._normalize_severity(vuln.get("severity", [{}])[0].get("score", "medium")),
+                        description=vuln.get("summary", ""),
+                        cve_id=vuln.get("aliases", [""])[0] if vuln.get("aliases") else None,
+                        affected_versions=str(vuln.get("affected", [])),
+                        references=vuln.get("references", []),
+                        package_manager="composer"
+                    )
+                    vulnerabilities.append(vuln_obj)
+                    
+        except requests.RequestException as e:
+            print(f"Error checking composer vulnerability for {package_name}: {e}")
+        
+        return vulnerabilities
+
+    def _scan_maven(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan Maven dependencies for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            result = subprocess.run(
+                ["dependency-check", "--format", "JSON", "--project", "test", "--scan", directory],
+                capture_output=True,
+                text=True,
+                timeout=300
+            )
+            
+            if result.returncode == 0:
+                vulnerabilities.extend(self._parse_dependency_check_output(result.stdout))
+            else:
+                vulnerabilities.extend(self._scan_maven_manual(directory))
+                
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+            vulnerabilities.extend(self._scan_maven_manual(directory))
+        
+        return vulnerabilities
+
+    def _scan_maven_manual(self, directory: str) -> List[DependencyVulnerability]:
+        """Manually scan Maven dependencies."""
+        vulnerabilities = []
+        
+        pom_xml_path = os.path.join(directory, "pom.xml")
+        if not os.path.exists(pom_xml_path):
+            return vulnerabilities
+        
+        try:
+            import xml.etree.ElementTree as ET
+            tree = ET.parse(pom_xml_path)
+            root = tree.getroot()
+            
+            dependencies = []
+            for dep in root.findall(".//{http://maven.apache.org/POM/4.0.0}dependency"):
+                group_id = dep.find("{http://maven.apache.org/POM/4.0.0}groupId")
+                artifact_id = dep.find("{http://maven.apache.org/POM/4.0.0}artifactId")
+                version = dep.find("{http://maven.apache.org/POM/4.0.0}version")
+                
+                if group_id is not None and artifact_id is not None:
+                    package_name = f"{group_id.text}:{artifact_id.text}"
+                    package_version = version.text if version is not None else "unknown"
+                    dependencies.append((package_name, package_version))
+            
+            for package_name, version in dependencies:
+                vulns = self._check_maven_vulnerability(package_name, version)
+                vulnerabilities.extend(vulns)
+                
+        except ET.ParseError as e:
+            print(f"Error parsing pom.xml: {e}")
+        
+        return vulnerabilities
+
+    def _check_maven_vulnerability(self, package_name: str, version: str) -> List[DependencyVulnerability]:
+        """Check a specific Maven package for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            response = requests.post(
+                "https://api.osv.dev/v1/query",
+                json={
+                    "package": {
+                        "name": package_name,
+                        "ecosystem": "Maven"
+                    },
+                    "version": version
+                },
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                for vuln in data.get("vulns", []):
+                    vuln_obj = DependencyVulnerability(
+                        package_name=package_name,
+                        version=version,
+                        vulnerability_id=vuln.get("id", ""),
+                        severity=self._normalize_severity(vuln.get("severity", [{}])[0].get("score", "medium")),
+                        description=vuln.get("summary", ""),
+                        cve_id=vuln.get("aliases", [""])[0] if vuln.get("aliases") else None,
+                        affected_versions=str(vuln.get("affected", [])),
+                        references=vuln.get("references", []),
+                        package_manager="maven"
+                    )
+                    vulnerabilities.append(vuln_obj)
+                    
+        except requests.RequestException as e:
+            print(f"Error checking maven vulnerability for {package_name}: {e}")
+        
+        return vulnerabilities
+
+    def _scan_gradle(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan Gradle dependencies for vulnerabilities."""
+        return self._scan_maven(directory)
+
+    def _scan_go(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan Go dependencies for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            result = subprocess.run(
+                ["govulncheck", "-json", "./..."],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=120
+            )
+            
+            if result.returncode == 0:
+                govuln_data = json.loads(result.stdout)
+                vulnerabilities.extend(self._parse_govulncheck_output(govuln_data))
+            else:
+                vulnerabilities.extend(self._scan_go_manual(directory))
+                
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+            vulnerabilities.extend(self._scan_go_manual(directory))
+        
+        return vulnerabilities
+
+    def _scan_go_manual(self, directory: str) -> List[DependencyVulnerability]:
+        """Manually scan Go dependencies."""
+        vulnerabilities = []
+        
+        go_mod_path = os.path.join(directory, "go.mod")
+        if not os.path.exists(go_mod_path):
+            return vulnerabilities
+        
+        try:
+            with open(go_mod_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+            
+            dependencies = []
+            for line in content.split('\n'):
+                line = line.strip()
+                if line.startswith('require ') or (line and not line.startswith('//') and not line.startswith('module ')):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        package_name = parts[0]
+                        version = parts[1] if len(parts) > 1 else "latest"
+                        dependencies.append((package_name, version))
+            
+            for package_name, version in dependencies:
+                vulns = self._check_go_vulnerability(package_name, version)
+                vulnerabilities.extend(vulns)
+                
+        except IOError as e:
+            print(f"Error reading go.mod: {e}")
+        
+        return vulnerabilities
+
+    def _check_go_vulnerability(self, package_name: str, version: str) -> List[DependencyVulnerability]:
+        """Check a specific Go package for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            response = requests.post(
+                "https://api.osv.dev/v1/query",
+                json={
+                    "package": {
+                        "name": package_name,
+                        "ecosystem": "Go"
+                    },
+                    "version": version
+                },
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                for vuln in data.get("vulns", []):
+                    vuln_obj = DependencyVulnerability(
+                        package_name=package_name,
+                        version=version,
+                        vulnerability_id=vuln.get("id", ""),
+                        severity=self._normalize_severity(vuln.get("severity", [{}])[0].get("score", "medium")),
+                        description=vuln.get("summary", ""),
+                        cve_id=vuln.get("aliases", [""])[0] if vuln.get("aliases") else None,
+                        affected_versions=str(vuln.get("affected", [])),
+                        references=vuln.get("references", []),
+                        package_manager="go"
+                    )
+                    vulnerabilities.append(vuln_obj)
+                    
+        except requests.RequestException as e:
+            print(f"Error checking go vulnerability for {package_name}: {e}")
+        
+        return vulnerabilities
+
+    def _scan_nuget(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan NuGet dependencies for vulnerabilities."""
+        vulnerabilities = []
+        
+        nuget_files = ["packages.config", "*.csproj", "*.sln"]
+        
+        for file_pattern in nuget_files:
+            if file_pattern.startswith("*"):
+                import glob
+                files = glob.glob(os.path.join(directory, file_pattern))
+            else:
+                files = [os.path.join(directory, file_pattern)] if os.path.exists(os.path.join(directory, file_pattern)) else []
+            
+            for file_path in files:
+                try:
+                    if file_path.endswith("packages.config"):
+                        vulns = self._parse_packages_config(file_path)
+                    elif file_path.endswith(".csproj"):
+                        vulns = self._parse_csproj(file_path)
+                    else:
+                        continue
+                    vulnerabilities.extend(vulns)
+                except Exception as e:
+                    print(f"Error parsing {file_path}: {e}")
+        
+        return vulnerabilities
+
+    def _parse_packages_config(self, file_path: str) -> List[DependencyVulnerability]:
+        """Parse packages.config file."""
+        vulnerabilities = []
+        
+        try:
+            import xml.etree.ElementTree as ET
+            tree = ET.parse(file_path)
+            root = tree.getroot()
+            
+            for package in root.findall("package"):
+                package_name = package.get("id", "")
+                package_version = package.get("version", "")
+                
+                if package_name:
+                    vulns = self._check_nuget_vulnerability(package_name, package_version)
+                    vulnerabilities.extend(vulns)
+        except ET.ParseError as e:
+            print(f"Error parsing packages.config: {e}")
+        
+        return vulnerabilities
+
+    def _parse_csproj(self, file_path: str) -> List[DependencyVulnerability]:
+        """Parse .csproj file for NuGet packages."""
+        vulnerabilities = []
+        
+        try:
+            import xml.etree.ElementTree as ET
+            tree = ET.parse(file_path)
+            root = tree.getroot()
+            
+            for package_ref in root.findall(".//PackageReference"):
+                package_name = package_ref.get("Include", "")
+                package_version = package_ref.get("Version", "")
+                
+                if package_name:
+                    vulns = self._check_nuget_vulnerability(package_name, package_version)
+                    vulnerabilities.extend(vulns)
+        except ET.ParseError as e:
+            print(f"Error parsing .csproj: {e}")
+        
+        return vulnerabilities
+
+    def _check_nuget_vulnerability(self, package_name: str, version: str) -> List[DependencyVulnerability]:
+        """Check a specific NuGet package for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            response = requests.post(
+                "https://api.osv.dev/v1/query",
+                json={
+                    "package": {
+                        "name": package_name,
+                        "ecosystem": "NuGet"
+                    },
+                    "version": version
+                },
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                for vuln in data.get("vulns", []):
+                    vuln_obj = DependencyVulnerability(
+                        package_name=package_name,
+                        version=version,
+                        vulnerability_id=vuln.get("id", ""),
+                        severity=self._normalize_severity(vuln.get("severity", [{}])[0].get("score", "medium")),
+                        description=vuln.get("summary", ""),
+                        cve_id=vuln.get("aliases", [""])[0] if vuln.get("aliases") else None,
+                        affected_versions=str(vuln.get("affected", [])),
+                        references=vuln.get("references", []),
+                        package_manager="nuget"
+                    )
+                    vulnerabilities.append(vuln_obj)
+                    
+        except requests.RequestException as e:
+            print(f"Error checking nuget vulnerability for {package_name}: {e}")
+        
+        return vulnerabilities
+
+    def _scan_cargo(self, directory: str) -> List[DependencyVulnerability]:
+        """Scan Cargo dependencies for vulnerabilities."""
+        vulnerabilities = []
+        
+        cargo_toml_path = os.path.join(directory, "Cargo.toml")
+        if not os.path.exists(cargo_toml_path):
+            return vulnerabilities
+        
+        try:
+            result = subprocess.run(
+                ["cargo", "audit", "--json"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=60
+            )
+            
+            if result.returncode == 0:
+                audit_data = json.loads(result.stdout)
+                vulnerabilities.extend(self._parse_cargo_audit(audit_data))
+            else:
+                vulnerabilities.extend(self._scan_cargo_manual(directory))
+                
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+            vulnerabilities.extend(self._scan_cargo_manual(directory))
+        
+        return vulnerabilities
+
+    def _parse_cargo_audit(self, audit_data: Dict[str, Any]) -> List[DependencyVulnerability]:
+        """Parse Cargo audit output."""
+        vulnerabilities = []
+        
+        for vuln in audit_data.get("vulnerabilities", {}).get("list", []):
+            vuln_obj = DependencyVulnerability(
+                package_name=vuln.get("package", ""),
+                version=vuln.get("version", ""),
+                vulnerability_id=vuln.get("id", ""),
+                severity=self._normalize_severity(vuln.get("severity", "medium")),
+                description=vuln.get("title", ""),
+                cve_id=vuln.get("cve", ""),
+                affected_versions=vuln.get("versions", ""),
+                references=vuln.get("url", "").split(",") if vuln.get("url") else [],
+                package_manager="cargo"
+            )
+            vulnerabilities.append(vuln_obj)
+        
+        return vulnerabilities
+
+    def _scan_cargo_manual(self, directory: str) -> List[DependencyVulnerability]:
+        """Manually scan Cargo dependencies."""
+        vulnerabilities = []
+        
+        cargo_toml_path = os.path.join(directory, "Cargo.toml")
+        if not os.path.exists(cargo_toml_path):
+            return vulnerabilities
+        
+        try:
+            with open(cargo_toml_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+            
+            dependencies = []
+            in_deps_section = False
+            
+            for line in content.split('\n'):
+                line = line.strip()
+                if line.startswith('[dependencies]'):
+                    in_deps_section = True
+                    continue
+                elif line.startswith('[') and in_deps_section:
+                    break
+                elif in_deps_section and line and not line.startswith('#'):
+                    if '=' in line:
+                        package_name = line.split('=')[0].strip()
+                        version_part = line.split('=')[1].strip()
+                        version = version_part.strip('"').strip("'")
+                        dependencies.append((package_name, version))
+            
+            for package_name, version in dependencies:
+                vulns = self._check_cargo_vulnerability(package_name, version)
+                vulnerabilities.extend(vulns)
+                
+        except IOError as e:
+            print(f"Error reading Cargo.toml: {e}")
+        
+        return vulnerabilities
+
+    def _check_cargo_vulnerability(self, package_name: str, version: str) -> List[DependencyVulnerability]:
+        """Check a specific Cargo package for vulnerabilities."""
+        vulnerabilities = []
+        
+        try:
+            response = requests.post(
+                "https://api.osv.dev/v1/query",
+                json={
+                    "package": {
+                        "name": package_name,
+                        "ecosystem": "crates.io"
+                    },
+                    "version": version
+                },
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                for vuln in data.get("vulns", []):
+                    vuln_obj = DependencyVulnerability(
+                        package_name=package_name,
+                        version=version,
+                        vulnerability_id=vuln.get("id", ""),
+                        severity=self._normalize_severity(vuln.get("severity", [{}])[0].get("score", "medium")),
+                        description=vuln.get("summary", ""),
+                        cve_id=vuln.get("aliases", [""])[0] if vuln.get("aliases") else None,
+                        affected_versions=str(vuln.get("affected", [])),
+                        references=vuln.get("references", []),
+                        package_manager="cargo"
+                    )
+                    vulnerabilities.append(vuln_obj)
+                    
+        except requests.RequestException as e:
+            print(f"Error checking cargo vulnerability for {package_name}: {e}")
+        
+        return vulnerabilities
+```
+
+Детальное объяснение:
+- `_scan_composer`, `_parse_composer_audit`, `_scan_composer_manual`, `_check_composer_vulnerability`: пытаются сначала использовать `composer audit`, при успехе парсят JSON-ответ, иначе вручную читают `composer.json`, собирают обязательные и dev-зависимости и проверяют каждую через OSV. Пойманные исключения переходят к ручному сканированию.
+- Аналогично `_scan_maven` и `_scan_maven_manual`: сначала используют `dependency-check`, затем `xml.etree` для парсинга `pom.xml`, собирают `groupId:artifactId` пары и проверяют через OSV.
+- `_scan_gradle` просто вызывает `_scan_maven` (Gradle и Maven сходны).
+- `_scan_go` пытался использовать `govulncheck`, иначе вручную сканирует `go.mod`, извлекая строки зависимостей и проверяя их через OSV.
+- `_scan_nuget` перебирает `packages.config`, `*.csproj`, `*.sln`, парсит XML и запрашивает OSV через `_check_nuget_vulnerability`.
+- `_scan_cargo` использует `cargo audit`, иначе парсит `Cargo.toml`, собирает зависимостные строки внутри `[dependencies]` и проверяет их через `_check_cargo_vulnerability`.
+
+Детальное пояснение по строкам (продолжение):
+L1-L24: `_scan_composer` сначала вызывает `composer audit --format=json`; блок `try` окружает вызов CLI через `subprocess.run`, затем по семантике `result.returncode` выбирает между парсингом JSON (`_parse_composer_audit`) и ручным разбором `composer.json`, а исключения (таймаут, отсутствие composer или битый JSON) обрабатываются переходом к `_scan_composer_manual`.
+L25-L41: `_parse_composer_audit` итерирует список `advisories`, создаёт `DependencyVulnerability` для каждого, нормализует severity, сохраняет `packageName`, `version`, `advisoryId`, `cve`, `affectedVersions`, `link` и превращает `link` в массив ссылок; каждая находка добавляется в результат.
+L42-L61: `_scan_composer_manual` открывает `composer.json`, объединяет `require` и `require-dev`, и для каждого пакета вызывает `_check_composer_vulnerability`; ошибки чтения JSON логируются.
+L62-L95: `_check_composer_vulnerability` обращается к OSV (ecosystem `Packagist`), проверяет `response.status_code == 200`, потом для каждого `vuln` создаёт `DependencyVulnerability`, извлекая severity через `_normalize_severity` и беря первую CVE-алиас; HTTP-ошибки ловятся и логируются.
+L96-L117: `_scan_maven` запускает `dependency-check` и при успехе парсит JSON через `_parse_dependency_check_output`, иначе переходит к `_scan_maven_manual`; исключения аналогичны (TimeOut, отсутствующий файл, JSON) и приводят к ручному парсингу.
+L118-L146: `_scan_maven_manual` открывает `pom.xml`, использует `xml.etree.ElementTree` чтобы пройти по зависимостям (namespace `http://maven.apache.org/POM/4.0.0`), собирает список `(groupId:artifactId, version)` и вызывает `_check_maven_vulnerability` для каждой пары; ошибки парсера пишутся в лог.
+L147-L179: `_check_maven_vulnerability` делает запрос к OSV (`ecosystem = "Maven"`), затем конструирует `DependencyVulnerability` с теми же полями (severity, summary, aliases, references) и добавляет в список.
+L180-L183: `_scan_gradle` просто переадресует запрос на Maven, так как зависимостные структуры похожи.
+L184-L209: `_scan_go` запускает `govulncheck -json`; при успехе парсит результат через `_parse_govulncheck_output`, иначе вызывает `_scan_go_manual`; исключения ловятся и приводят к ручному разбору `go.mod`.
+L210-L234: `_scan_go_manual` читает `go.mod`, фильтрует строки, начиная с `require` или непустые без комментариев и `module`, разбивает на две части (`package_name` и `version`), заменяя отсутствие версии на `latest`, и затем проверяет каждую зависимость через `_check_go_vulnerability`.
+L235-L263: `_check_go_vulnerability` снова вызывает OSV (`ecosystem = "Go"`), нормализует severity и собирает ссылки/алиасы, как в других менеджерах.
+L264-L288: `_scan_nuget` перебирает файлы `packages.config`, `*.csproj`, `*.sln`, используя `glob` для шаблонов; в зависимости от расширения выбирает `_parse_packages_config` или `_parse_csproj`, которые затем делают OSV-запросы.
+L289-L318: `_parse_packages_config` и `_parse_csproj` читают XML через ET, перебирают `package` или `PackageReference` элементы, собирают `id/version` или `Include/Version` и вызывают `_check_nuget_vulnerability`.
+L319-L351: `_check_nuget_vulnerability` обращается к OSV (`ecosystem = "NuGet"`) и строит `DependencyVulnerability` аналогично другим вызовам; HTTP-исключения логируются.
+L352-L392: `_scan_cargo` сначала пытает `cargo audit --json`, затем `_parse_cargo_audit` обрабатывает список `vulnerabilities.list`. Если CLI недоступен, вызывает `_scan_cargo_manual`.
+L393-L420: `_parse_cargo_audit` преобразует JSON в `DependencyVulnerability`, заполняя `package`, `version`, `severity`, `title`, `cve`, `versions`, `url`.
+L421-L449: `_scan_cargo_manual` парсит `Cargo.toml`, отслеживает блок `[dependencies]`, берет строки содержащие `=` и значения в кавычках, извлекает имя и версию, и затем проверяет каждую запись.
+L450-L479: `_check_cargo_vulnerability` обращается к OSV (`ecosystem = "crates.io"`) и создает `DependencyVulnerability` аналогично другим функциям, логируя ошибки запросов.
+
+--- завершение ---
+
+Код (остаток файла):
+```python
+    def _parse_dependency_check_output(self, output: str) -> List[DependencyVulnerability]:
+        """Parse OWASP Dependency Check output."""
+        vulnerabilities = []
+        
+        try:
+            data = json.loads(output)
+            for dependency in data.get("dependencies", []):
+                for vuln in dependency.get("vulnerabilities", []):
+                    vuln_obj = DependencyVulnerability(
+                        package_name=dependency.get("fileName", ""),
+                        version=dependency.get("version", ""),
+                        vulnerability_id=vuln.get("name", ""),
+                        severity=self._normalize_severity(vuln.get("severity", "medium")),
+                        description=vuln.get("description", ""),
+                        cve_id=vuln.get("cve", ""),
+                        cvss_score=vuln.get("cvssScore", 0.0),
+                        references=vuln.get("references", []),
+                        package_manager="maven"
+                    )
+                    vulnerabilities.append(vuln_obj)
+        except json.JSONDecodeError as e:
+            print(f"Error parsing dependency check output: {e}")
+        
+        return vulnerabilities
+
+    def _parse_govulncheck_output(self, data: Dict[str, Any]) -> List[DependencyVulnerability]:
+        """Parse govulncheck output."""
+        vulnerabilities = []
+        
+        for vuln in data.get("vulnerabilities", []):
+            vuln_obj = DependencyVulnerability(
+                package_name=vuln.get("pkgPath", ""),
+                version=vuln.get("version", ""),
+                vulnerability_id=vuln.get("osv", ""),
+                severity=self._normalize_severity(vuln.get("severity", "medium")),
+                description=vuln.get("summary", ""),
+                cve_id=vuln.get("cve", ""),
+                references=vuln.get("references", []),
+                package_manager="go"
+            )
+            vulnerabilities.append(vuln_obj)
+        
+        return vulnerabilities
+
+    def _normalize_severity(self, severity: Any) -> str:
+        """Normalize severity to standard levels."""
+        if isinstance(severity, (int, float)):
+            if severity >= 9.0:
+                return "CRITICAL"
+            elif severity >= 7.0:
+                return "HIGH"
+            elif severity >= 4.0:
+                return "MEDIUM"
+            else:
+                return "LOW"
+        
+        severity_str = str(severity).upper()
+        if severity_str in ["CRITICAL", "CRIT"]:
+            return "CRITICAL"
+        elif severity_str in ["HIGH", "H"]:
+            return "HIGH"
+        elif severity_str in ["MEDIUM", "MED", "MODERATE"]:
+            return "MEDIUM"
+        elif severity_str in ["LOW", "L"]:
+            return "LOW"
+        else:
+            return "MEDIUM"
+
+    def _detect_config_files(self, directory: str) -> List[Tuple[str, str]]:
+        """Detect configuration files (Dockerfile, Kubernetes, Terraform) in directory."""
+        config_files = []
+        
+        config_patterns = {
+            "dockerfile": [
+                "Dockerfile",
+                "Dockerfile.*",
+                "*.dockerfile",
+                ".dockerfile"
+            ],
+            "kubernetes": [
+                "*.yaml",
+                "*.yml",
+                "k8s/*.yaml",
+                "k8s/*.yml",
+                "kubernetes/*.yaml",
+                "kubernetes/*.yml"
+            ],
+            "terraform": [
+                "*.tf",
+                "*.tfvars",
+                "terraform.tfstate",
+                "*.tf.json"
+            ]
+        }
+        
+        import glob
+        
+        for config_type, patterns in config_patterns.items():
+            for pattern in patterns:
+                if "/*" in pattern:
+                    search_pattern = os.path.join(directory, "**", pattern.split("/")[-1])
+                else:
+                    search_pattern = os.path.join(directory, pattern)
+                
+                exact_path = os.path.join(directory, pattern)
+                if os.path.exists(exact_path) and os.path.isfile(exact_path):
+                    config_files.append((exact_path, config_type))
+                    continue
+                
+                matches = glob.glob(search_pattern, recursive=True)
+                for match in matches:
+                    if os.path.isfile(match) and (match, config_type) not in config_files:
+                        config_files.append((match, config_type))
+        
+        return config_files
+
+    def _scan_config_files(self, directory: str, ai_client: Any) -> List[DependencyVulnerability]:
+        """Scan configuration files using AI analysis."""
+        vulnerabilities = []
+        
+        config_files = self._detect_config_files(directory)
+        
+        if not config_files:
+            return vulnerabilities
+        
+        print(f"Found {len(config_files)} configuration files to scan with AI")
+        
+        try:
+            from sast_yaml_rules.ai.json_prompts import get_config_analysis_prompt, parse_ai_response
+        except ImportError:
+            print("Warning: Could not import AI prompt functions")
+            return vulnerabilities
+        
+        for file_path, config_type in config_files:
+            try:
+                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
+                
+                if not content.strip():
+                    continue
+                
+                prompt = get_config_analysis_prompt(content, config_type)
+                
+                print(f"Analyzing {file_path} with AI...")
+                ai_response = ai_client.complete(prompt, max_tokens=3000)
+                
+                if not ai_response:
+                    print(f"No AI response for {file_path}")
+                    continue
+                
+                parsed = parse_ai_response(ai_response)
+                
+                for vuln in parsed.get("vulnerabilities", []):
+                    line_num = vuln.get("line", 1)
+                    try:
+                        line_num = int(line_num)
+                    except (ValueError, TypeError):
+                        line_num = 1
+                    
+                    dep_vuln = DependencyVulnerability(
+                        package_name=f"{config_type}_config",
+                        version="unknown",
+                        vulnerability_id=vuln.get("type", "config_vulnerability"),
+                        severity=vuln.get("severity", "MEDIUM"),
+                        description=vuln.get("description", ""),
+                        cve_id=vuln.get("cve_id"),
+                        cwe_id=vuln.get("cwe_id"),
+                        affected_versions=None,
+                        fixed_version=None,
+                        references=[],
+                        package_manager=config_type
+                    )
+                    dep_vuln.file_path = file_path
+                    dep_vuln.line = line_num
+                    dep_vuln.code_snippet = vuln.get("code_snippet", "")
+                    dep_vuln.recommendation = vuln.get("recommendation", "")
+                    dep_vuln.attack_vector = vuln.get("attack_vector", "")
+                    dep_vuln.impact = vuln.get("impact", "")
+                    dep_vuln.compliance_issue = vuln.get("compliance_issue")
+                    
+                    vulnerabilities.append(dep_vuln)
+                
+                print(f"Found {len(parsed.get('vulnerabilities', []))} vulnerabilities in {file_path}")
+                
+            except Exception as e:
+                print(f"Error scanning config file {file_path}: {e}")
+                import traceback
+                traceback.print_exc()
+                continue
+        
+        return vulnerabilities
+
+    def _scan_dependency_manifests(self, directory: str, ai_client: Any) -> List[DependencyVulnerability]:
+        """Scan dependency manifests using AI analysis."""
+        vulnerabilities = []
+        manifest_files = self._detect_dependency_manifests(directory)
+        if not manifest_files:
+            return vulnerabilities
+        
+        try:
+            from sast_yaml_rules.ai.json_prompts import get_dependency_manifest_prompt, parse_ai_response
+        except ImportError:
+            print("Warning: Could not import AI prompt functions for dependency manifests")
+            return vulnerabilities
+        
+        max_chars = int(os.environ.get("SAST_AI_DEP_MANIFEST_MAX_CHARS", "20000"))
+        for file_path, manifest_type in manifest_files:
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+                if not content.strip():
+                    continue
+                if max_chars > 0 and len(content) > max_chars:
+                    content = content[:max_chars]
+
+                prompt = get_dependency_manifest_prompt(content, manifest_type)
+                print(f"Analyzing dependency manifest {file_path} with AI...")
+                ai_response = ai_client.complete(prompt, max_tokens=2000)
+                if not ai_response:
+                    print(f"No AI response for {file_path}")
+                    continue
+                parsed = parse_ai_response(ai_response)
+                for vuln in parsed.get("vulnerabilities", []):
+                    line_num = vuln.get("line", 1)
+                    try:
+                        line_num = int(line_num)
+                    except (ValueError, TypeError):
+                        line_num = 1
+                    dep_vuln = DependencyVulnerability(
+                        package_name=f"{manifest_type}_manifest",
+                        version="unknown",
+                        vulnerability_id=vuln.get("type", "dependency_manifest_issue"),
+                        severity=vuln.get("severity", "MEDIUM"),
+                        description=vuln.get("description", ""),
+                        cve_id=vuln.get("cve_id"),
+                        cwe_id=vuln.get("cwe_id"),
+                        affected_versions=None,
+                        fixed_version=None,
+                        references=[],
+                        package_manager=manifest_type,
+                    )
+                    dep_vuln.file_path = file_path
+                    dep_vuln.line = line_num
+                    dep_vuln.code_snippet = vuln.get("code_snippet", "")
+                    dep_vuln.recommendation = vuln.get("recommendation", "")
+                    dep_vuln.attack_vector = vuln.get("attack_vector", "")
+                    dep_vuln.impact = vuln.get("impact", "")
+                    dep_vuln.manifest_issue = True
+                    vulnerabilities.append(dep_vuln)
+                print(f"Found {len(parsed.get('vulnerabilities', []))} manifest issues in {file_path}")
+            except Exception as e:
+                print(f"Error scanning dependency manifest {file_path}: {e}")
+                import traceback
+                traceback.print_exc()
+                continue
+        
+        return vulnerabilities
+
+
+def scan_dependencies(directory: str, ai_client: Optional[Any] = None) -> List[DependencyVulnerability]:
+    """Scan a directory for dependency vulnerabilities and configuration file issues."""
+    scanner = DependencyScanner()
+    return scanner.scan_directory(directory, ai_client=ai_client)
+```
+
+Объяснение:
+- `_parse_dependency_check_output` и `_parse_govulncheck_output` преобразуют коды инструментов в `DependencyVulnerability`, нормализуя severity и добавляя CVE/осв. JSON-ошибки трассируются.
+- `_normalize_severity` приводят сырые числа/строки к стандартным уровням (CRITICAL/HIGH/MEDIUM/LOW) и по умолчанию возвращают MEDIUM.
+- `_detect_config_files` собирает пути к Docker/Kubernetes/Terraform на основе шаблонов (поддерживаются точные имена и `glob`), избегая дублирования.
+- `_scan_config_files` для каждого найденного файла формирует запрос в AI (импортирует `get_config_analysis_prompt`), получает ответ, парсит `vulnerabilities`, создаёт экземпляры `DependencyVulnerability` с атрибутами `file_path`, `line`, `code_snippet`, `recommendation`, `attack_vector`, `impact`, `compliance_issue` и добавляет в результат; исключения логируются и продолжаются.
+- `_scan_dependency_manifests` похожа, но изучает `manifest_files` из `_detect_dependency_manifests`, ограничивает текст по `SAST_AI_DEP_MANIFEST_MAX_CHARS`, формирует prompt через `get_dependency_manifest_prompt`, и для AI-находок добавляет флаг `manifest_issue=True`.
+- `scan_dependencies` — удобная функция, которая создаёт `DependencyScanner` и запускает `scan_directory`, делая API проще.

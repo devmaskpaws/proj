@@ -1,0 +1,300 @@
+sast_yaml_rules/ai/explain.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+from __future__ import annotations
+
+import json
+import os
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from .ai_client import AIClient, AIConfig
+
+logger = logging.getLogger("uvicorn.error")
+
+
+def _strip_code_fences(text: Optional[str]) -> Optional[str]:
+	if not text:
+		return text
+	cleaned = re.sub(r"```[a-z0-9_-]*\n?([\s\S]*?)```", lambda m: m.group(1).strip(), text, flags=re.IGNORECASE)
+	cleaned = cleaned.replace("```", "")
+	return cleaned.strip()
+
+
+@dataclass
+class AIResult:
+	text: Optional[str]
+	provider: str
+
+
+def build_prompt(finding: Dict[str, Any], rule: Dict[str, Any], concise: bool = False) -> str:
+	code = finding.get("code_snippet", "")
+	taint = "\n".join(rule.get("taint_path", []) if finding.get("taint_path") else [])
+	severity = finding.get("severity", "MEDIUM")
+	file_path = finding.get("file", "")
+	line_num = finding.get("line", 0)
+	
+	if concise:
+		return (
+			"You are a security expert. Provide a BRIEF, technical explanation of this vulnerability.\n"
+			"REQUIREMENTS:\n"
+			"- Maximum 2-3 sentences\n"
+			"- No introductory phrases like 'Okay, let's analyze' or 'This code snippet'\n"
+			"- Start directly with the vulnerability type\n"
+			"- Be specific and technical\n"
+			"- Include a concrete fix example if relevant\n"
+			"- Do NOT use Markdown or code fences\n"
+			"\n"
+			f"Vulnerability: {rule.get('tool_name', 'Security Issue')}\n"
+			f"Severity: {severity}\n"
+			f"File: {file_path}:{line_num}\n"
+			f"Code: {code}\n"
+			f"{'Taint path: ' + taint if taint else ''}\n"
+			"\n"
+			"Format: [Vulnerability type]. [Why it's dangerous in one sentence]. [Fix: specific solution].\n"
+			"Example: 'SQL injection vulnerability. User input is directly concatenated into SQL query without sanitization, allowing attackers to execute arbitrary database commands. Fix: Use parameterized queries: cursor.execute(\"SELECT * FROM users WHERE id = ?\", (user_id,))'\n"
+		)
+	else:
+		return (
+			"You are a security expert.\n"
+			"Explain the vulnerability concisely (2-3 sentences) and propose a specific fix.\n"
+			"Avoid verbose explanations and introductory phrases.\n"
+			"Do NOT use Markdown or code fences.\n"
+			f"Rule: {rule.get('tool_name')} ({rule.get('rule_type')})\n"
+			f"Pattern: {rule.get('pattern')}\n"
+			"Code:\n"
+			f"{code}\n"
+			f"{'Taint path: ' + taint if taint else ''}\n"
+		)
+
+
+def build_batch_prompt(items: List[Dict[str, Any]]) -> str:
+	return (
+		"You are a security expert.\n"
+		"Provide a concise technical explanation and a fix for each item.\n"
+		"Requirements:\n"
+		"- 2-3 sentences total per item\n"
+		"- Start directly with the vulnerability type or issue (use cwe_id/type if provided)\n"
+		"- Include a concrete fix in the same text\n"
+		"- Do NOT use Markdown or code fences\n"
+		"- No extra text outside JSON\n"
+		"\n"
+		"Return ONLY valid JSON in this exact format:\n"
+		"{\"items\":[{\"id\":1,\"description\":\"...\"}]}\n"
+		"\n"
+		f"Items:\n{json.dumps(items)}\n"
+	)
+
+
+def _parse_batch_response(response: str) -> Dict[int, str]:
+	try:
+		cleaned = response.strip()
+		if cleaned.startswith("```json"):
+			cleaned = cleaned[7:]
+		if cleaned.startswith("```"):
+			cleaned = cleaned[3:]
+		if cleaned.endswith("```"):
+			cleaned = cleaned[:-3]
+		cleaned = cleaned.strip()
+		start_idx = cleaned.find("{")
+		end_idx = cleaned.rfind("}")
+		if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+			cleaned = cleaned[start_idx:end_idx + 1]
+		data = json.loads(cleaned)
+		items = data.get("items", [])
+		result: Dict[int, str] = {}
+		if isinstance(items, list):
+			for item in items:
+				if not isinstance(item, dict):
+					continue
+				try:
+					item_id = int(item.get("id"))
+				except Exception:
+					continue
+				desc = _strip_code_fences(str(item.get("description") or "").strip())
+				if desc:
+					result[item_id] = desc
+		return result
+	except Exception:
+		return {}
+
+
+def explain_findings_batch(
+	findings: List[Dict[str, Any]],
+	client: Optional[AIClient] = None,
+	batch_size: int = 10
+) -> Dict[int, str]:
+	client = client or AIClient()
+	if not client.available():
+		logger.debug("[AI] explain_findings_batch: AI client not available")
+		return {}
+	items = []
+	for idx, finding in enumerate(findings, start=1):
+		code_snippet = (finding.get("code_snippet") or "")[:300]
+		items.append({
+			"id": idx,
+			"vulnerability_type": finding.get("vulnerability_type") or "",
+			"cwe_id": finding.get("cwe_id") or "",
+			"rule_id": finding.get("rule_id") or "",
+			"tool": finding.get("tool_name") or finding.get("rule_id") or "Security Issue",
+			"severity": finding.get("severity") or "MEDIUM",
+			"file": finding.get("file") or "",
+			"line": finding.get("line") or 0,
+			"code": code_snippet,
+		})
+	results: Dict[int, str] = {}
+	for start in range(0, len(items), batch_size):
+		batch = items[start:start + batch_size]
+		prompt = build_batch_prompt(batch)
+		max_tokens_env = os.environ.get("SAST_AI_EXPLAIN_MAX_TOKENS", "").strip()
+		max_tokens = 1500
+		if max_tokens_env:
+			try:
+				max_tokens = int(max_tokens_env)
+			except ValueError:
+				max_tokens = 1500
+		text = client.complete(prompt, max_tokens=max_tokens)
+		parsed = _parse_batch_response(text or "")
+		if parsed:
+			for item_id, desc in parsed.items():
+				results[item_id] = desc
+	return results
+
+
+def explain_finding(finding: Dict[str, Any], rule: Dict[str, Any], client: Optional[AIClient] = None, concise: bool = False) -> AIResult:
+	client = client or AIClient()
+	if not client.available():
+		logger.debug(f"[AI] explain_finding: AI client not available")
+		return AIResult(text=None, provider="none")
+	prompt = build_prompt(finding, rule, concise=concise)
+	max_tokens = 300 if concise else 500
+	file_path = finding.get("file", "unknown")
+	line_num = finding.get("line", 0)
+	rule_name = rule.get("tool_name", "unknown")
+	logger.info(f"[AI] Request: explain_finding for {file_path}:{line_num} (rule: {rule_name}, concise: {concise}, prompt_chars: {len(prompt)})")
+	text = client.complete(prompt, max_tokens=max_tokens)
+	if text:
+		text = _strip_code_fences(text) or text
+		logger.info(f"[AI] Response: explain_finding for {file_path}:{line_num} (response_chars: {len(text)}, provider: {client.config.provider})")
+	else:
+		logger.warning(f"[AI] Response: explain_finding for {file_path}:{line_num} - No response from AI")
+	if text:
+		verbose_phrases = [
+			"okay, let's analyze",
+			"okay, here's",
+			"okay, let's",
+			"this code snippet",
+			"based on the provided",
+			"let me analyze",
+			"here's an analysis",
+			"okay, let's analyze this situation",
+			"okay, here's an analysis",
+		]
+		text_lower = text.lower()
+		for phrase in verbose_phrases:
+			if text_lower.startswith(phrase):
+				sentences = text.split('.')
+				if len(sentences) > 1:
+					text = '. '.join(sentences[1:]).strip()
+					if text and not text[0].isupper():
+						text = text[0].upper() + text[1:]
+				break
+		max_len = 500 if concise else 800
+		if len(text) > max_len:
+			truncated = text[:max_len]
+			last_period = truncated.rfind('.')
+			if last_period > max_len * 0.7:
+				text = text[:last_period + 1]
+			else:
+				text = truncated + "..."
+	return AIResult(text=text, provider=client.config.provider)
+```
+
+Построчное объяснение (максимально подробно):
+L1: `from __future__ import annotations` позволяет использовать строковые аннотации без немедленного разрешения типов, что удобно для вызова функций, определённых ниже.
+L3-L8: Импортируются стандартные библиотеки: `json`/`os`/`logging`/`re` для работы с JSON, окружением, логами и регулярками, `dataclass` и типы для структурированных данных.
+L10: Локальный импорт `AIClient`, `AIConfig` из `ai_client`, так как модуль объяснений напрямую общается с AI.
+L12: `logger = logging.getLogger("uvicorn.error")` направляет служебные сообщения в тот же логгер, что и сервер — полезно для мониторинга AI-запросов.
+L15-L21: `_strip_code_fences` очищает текст от ```` ``` ```` блоков, а также удаляет лишние маркеры; применяется к ответам AI, чтобы избавиться от обрамления.
+L23-L26: `AIResult` — dataclass с полями `text` и `provider`, возвращаемый из объяснений.
+L28-L40: `build_prompt` собирает код, severity, path и taint-путь находки; если `concise`, формирует строгий шаблон prompt с требованиями, иначе используется более расширенный шаблон для правил.
+L42-L55: `build_batch_prompt` создаёт единый JSON-ориентированный prompt для батчей, добавляя требования по формату и вставляя сериализованные объекты `items`.
+L57-L83: `_parse_batch_response` очищает ответ от блоков Markdown/кода, извлекает JSON, парсит его и возвращает словарь `id -> description`; ошибки обрабатываются безопасно.
+L85-L113: `explain_findings_batch` формирует список `items` с упрощённой информацией (код до 300 символов), циклит по батчам, вызывает AI и добавляет описания в результат.
+L115-L141: `explain_finding` создаёт одиночный prompt, логирует запрос, получает ответ, очищает `code fences`, логирует ответ; при отсутствии ответа — предупреждение.
+L143-L177: После получения текста выполняется постобработка: удаляются вводные фразы, обрезается до 500/800 символов (в зависимости от `concise`), стремятся к неперезаданным финалам, чтобы ответ был коротким и техническим.
+L179: Возвращается `AIResult` с текстом и провайдером из клиента.
+
+
+Построчное объяснение (максимально подробно):
+L1: `from __future__ import annotations` позволяет хранить аннотации типов как строки, что устраняет необходимость немедленного импорта типов и предотвращает циклические зависимости.
+L2: Пустая строка структурирует файл, отделяя future-импорт от стандартных.
+L3: `import json` нужен для построения и разбора JSON-тел запросов/ответов к AI.
+L4: `import os` используется для чтения переменных окружения, влияющих на размер запросов и режим работы.
+L5: `import logging` позволяет логировать информацию о вызовах AI (информация, предупреждения).
+L6: `import re` применяется для удаления Markdown-кодов и `code fences` из ответов.
+L7: `from dataclasses import dataclass` импортирует декоратор для `AIResult`.
+L8: `from typing import Any, Dict, List, Optional` предоставляет типовые аннотации для словарей/списков/возможных None-значений.
+L10: `from .ai_client import AIClient, AIConfig` подтягивает обёртку вокруг провайдеров AI и конфигурацию их вызова.
+L12: `logger = logging.getLogger("uvicorn.error")` берёт общий логгер приложения, чтобы сообщения AI попадали в основной поток Uvicorn.
+L15: `_strip_code_fences` начинается — вспомогательная функция для очистки блока текста от ```` ``` ````.
+L16: Проверка `if not text` возвращает исходное значение, если текста нет.
+L17: `cleaned = re.sub(...)` убирает Markdown-блоки с указанием языка и возвращает только содержимое между тройными кавычками.
+L18: `cleaned = cleaned.replace("```", "")` удаляет оставшиеся маркеры.
+L19: `return cleaned.strip()` возвращает результат без лишних пробелов.
+L21: `@dataclass` подготавливает DTO для результата AI.
+L22: `class AIResult:` начинается определение класса.
+L23: `text: Optional[str]` хранит ответ AI (или None).
+L24: `provider: str` сообщает, кто дал ответ (Google, Ollama и т. д.).
+L26: `def build_prompt(...)` объявляет функцию построения запроса к AI для отдельного нахождения.
+L27: `code = finding.get("code_snippet", "")` достаёт фрагмент кода из находки.
+L28: `taint = ...` собирает путь taint (если есть) через новую строку.
+L29: `severity` и `file_path`/`line_num` извлекают метаданные.
+L31: `if concise:` формирует короткий Prompt для встроенных детекторов.
+L33-L42: Строка за строкой задаёт требования (2-3 предложения, никакой Markdown, начать с типа уязвимости и предложить фиксы).
+L44-L49: Вставляются конкретные данные (rule, severity, файл, код, таинт-путь).
+L51-L54: Дописывается шаблон формата и пример сообщения.
+L56: `else:` блок для обычного prompt.
+L57-L64: Подсказка остаётся дружелюбной, но без Markdown; включает правило, паттерн и код.
+L66: `def build_batch_prompt` начинает функцию для батч-объяснений.
+L67-L77: В prompt описываются требования (2-3 предложения, JSON-ответ, конкретные фиксы).
+L79: `return ... json.dumps(items)` добавляет список items в строку.
+L82: `_parse_batch_response` очищает ответ от кода и Markdown.
+L83-87: Удаляются три обратные кавычки и лишние символы.
+L88-90: Находится самый внешний JSON-объект, обрезается текст.
+L91: `data = json.loads(cleaned)` парсит JSON.
+L92: `items = data.get("items", [])` получает массив элементов.
+L93: `result: Dict[int, str] = {}` готовится к сбору описаний.
+L95: Цикл по `items` пропускает не словарные.
+L98: `item_id = int(...)` пытается получить номер.
+L101: `desc = _strip_code_fences(...)` очищает описание.
+L102: Если описание есть — сохраняется в `result`.
+L105: `return result` — возвращается маппинг.
+L107: `except Exception` в случае ошибки возвращает пустой словарь.
+L109: `def explain_findings_batch(...)` обрабатывает список находок.
+L113: `client = client or AIClient()` создаёт клиент по умолчанию.
+L114: Если клиент недоступен — лог мимимально и возврат пустого ответа.
+L117: `items = []` начальный список.
+L118-127: Для каждого finding добавляются поля id, тип, cwe, правило, инструмент, severity, файл, строка, обрезанный код.
+L128: `results: Dict[int, str] = {}` готовится к заполнению.
+L129-L134: Для каждого батча формируется prompt и определяется `max_tokens` (из окружения или 1500).
+L135: `text = client.complete(...)` отправляет запрос.
+L136: `parsed = _parse_batch_response` разбирает ответ.
+L137-140: Если что-то распарсилось, наполняем `results`.
+L141: `return results` отдаёт маппинг id -> описание.
+L143: `def explain_finding(...)` обрабатывает одиночную находку.
+L144: `client = client or AIClient()` предоставляет клиент.
+L145-147: Проверяет доступность, логирует при отсутствии.
+L148: `prompt = build_prompt(...)` создаёт запрос.
+L149: `max_tokens = 300 if concise else 500` ограничивает длину.
+L150-152: Логируются путь, строка, имя правила, размер prompt.
+L154: `text = client.complete(...)` получает текст.
+L156-160: Если ответ есть — очищается, логируется; иначе — предупреждение.
+L162: `if text:` начинается постобработка.
+L164-173: Список `verbose_phrases` с вводными, ищется совпадение и, если есть, удаляется первая часть предложения, чтобы убрать двусмысленность.
+L175: `max_len` устанавливает лимит символов (500 для concise, 800 для стандартных).
+L177: Если текст длиннее, пытается обрезать по последнему предложению, иначе тримит с `...`.
+L179: `return AIResult(...)` возвращает очищенный ответ и информацию о провайдере.

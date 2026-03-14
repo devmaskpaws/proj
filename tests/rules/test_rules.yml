@@ -1,0 +1,54 @@
+name: "Test Rules Pack"
+description: "Minimal custom rules for functional testing"
+tags: [security, signature, python, javascript, java, go, generic]
+categories: [security]
+
+rules:
+  - id: "py_debug_enabled"
+    pattern: "DEBUG\\s*=\\s*True"
+    severity: "LOW"
+    language: "python"
+    description: "Debug mode enabled"
+    recommendation: "Disable debug in production"
+
+  - id: "py_os_system"
+    pattern: "os\\.system\\s*\\("
+    severity: "HIGH"
+    language: "python"
+    description: "Shell command execution"
+    recommendation: "Avoid shell execution or sanitize input"
+
+  - id: "js_eval_usage"
+    pattern: "eval\\s*\\("
+    severity: "HIGH"
+    language: "javascript"
+    description: "eval() usage"
+    recommendation: "Avoid eval()"
+
+  - id: "java_sql_concat"
+    pattern: "SELECT\\s+\\*\\s+FROM"
+    severity: "MEDIUM"
+    language: "java"
+    description: "SQL query in code"
+    recommendation: "Use prepared statements"
+
+  - id: "go_sql_concat"
+    pattern: "SELECT\\s+\\*\\s+FROM"
+    severity: "MEDIUM"
+    language: "go"
+    description: "SQL query in code"
+    recommendation: "Use parameterized queries"
+
+  - id: "generic_privileged_container"
+    pattern: "privileged:\\s*true"
+    severity: "HIGH"
+    language: "generic"
+    description: "Privileged container flag"
+    recommendation: "Disable privileged containers"
+
+  - id: "generic_public_db"
+    pattern: "publicly_accessible\\s*=\\s*true"
+    severity: "HIGH"
+    language: "generic"
+    description: "Public database instance"
+    recommendation: "Restrict public access"

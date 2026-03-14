@@ -1,0 +1,58 @@
+Dockerfile.backend line-by-line
+L1: Comment divider line for readability.
+L2: Comment describing the frontend build stage.
+L3: Comment divider line.
+L4: Start frontend build stage from node:18-alpine and name it frontend-build.
+L5: Blank line.
+L6: Set working directory to /frontend in the build stage.
+L7: Blank line.
+L8: Comment introducing dependency install.
+L9: Copy frontend package manifests into the stage.
+L10: Install frontend dependencies with npm.
+L11: Blank line.
+L12: Comment introducing source copy and build.
+L13: Copy frontend source into the build stage.
+L14: Run frontend build script.
+L15: Blank line.
+L16: Comment divider line.
+L17: Comment describing backend stage.
+L18: Comment divider line.
+L19: Start backend stage from python:3.11-slim.
+L20: Blank line.
+L21: Set working directory to /app.
+L22: Blank line.
+L23: Comment introducing system dependency install.
+L24: Update apt index and start installing packages.
+L25: Install curl.
+L26: Remove apt cache to keep image small.
+L27: Blank line.
+L28: Comment introducing Python dependencies.
+L29: Copy requirements.txt into the image.
+L30: Install Python dependencies without pip cache.
+L31: Blank line.
+L32: Comment introducing app code copy.
+L33: Copy backend source into image.
+L34: Blank line.
+L35: Comment introducing plugins copy.
+L36: Copy plugins directory into image.
+L37: Blank line.
+L38: Comment introducing frontend artifact copy.
+L39: Copy built frontend dist from frontend-build stage.
+L40: Blank line.
+L41: Comment introducing tools/rules copy.
+L42: Copy tools into image.
+L43: Copy static rules into tools directory.
+L44: Blank line.
+L45: Comment introducing directory creation.
+L46: Create /app/data and /app/tools.
+L47: Copy tools into /app/tools and ignore errors.
+L48: Blank line.
+L49: Comment introducing port exposure.
+L50: Expose port 3000 for the app.
+L51: Blank line.
+L52: Comment introducing healthcheck.
+L53: Define healthcheck parameters.
+L54: Healthcheck command that hits /api/health.
+L55: Blank line.
+L56: Comment introducing app command.
+L57: Run uvicorn to serve FastAPI app on 0.0.0.0:3000.

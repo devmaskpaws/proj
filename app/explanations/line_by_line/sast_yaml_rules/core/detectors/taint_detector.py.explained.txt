@@ -1,0 +1,131 @@
+sast_yaml_rules/core/detectors/taint_detector.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+
+_PY_SOURCES = ["input(", "request.args", "request.form", "sys.argv", "os.environ"]
+_PY_SINKS = ["eval", "exec", "subprocess.", "os.system", "execute("]
+
+_JS_SOURCES = ["req.query", "req.body", "location.search", "process.env", "window.name"]
+_JS_SINKS = ["eval", "document.write", "innerHTML", "child_process.exec"]
+
+
+def analyze(ir: Any, rules: List[Dict[str, Any]] | None = None) -> List[Dict[str, Any]]:
+	"""Very simple taint detection within a single file.
+
+	This tracks presence of sources and sinks in lines; if both occur in the same function or file vicinity, emits a finding.
+	"""
+	language = getattr(ir, "language", "")
+	findings: List[Dict[str, Any]] = []
+	lines = getattr(ir, "lines", [])
+
+	if language == "python":
+		source_lines = set()
+		sink_calls = []
+		for idx, line in enumerate(lines, start=1):
+			if any(src in line for src in _PY_SOURCES):
+				source_lines.add(idx)
+			for sink in _PY_SINKS:
+				if sink in line:
+					sink_calls.append((idx, line))
+		for s_line in sorted(source_lines):
+			for c_line, code in sink_calls:
+				if abs(c_line - s_line) <= 30:  # simple proximity heuristic
+					findings.append({
+						"line": c_line,
+						"code_snippet": code,
+						"match_type": "taint",
+						"severity": "HIGH",
+						"taint_path": [f"line {s_line} -> line {c_line}"],
+					})
+
+	elif language == "javascript":
+		source_lines = set()
+		sink_calls = []
+		for idx, line in enumerate(lines, start=1):
+			if any(src in line for src in _JS_SOURCES):
+				source_lines.add(idx)
+			for sink in _JS_SINKS:
+				if sink in line:
+					sink_calls.append((idx, line))
+		for s_line in sorted(source_lines):
+			for c_line, code in sink_calls:
+				if abs(c_line - s_line) <= 30:
+					findings.append({
+						"line": c_line,
+						"code_snippet": code,
+						"match_type": "taint",
+						"severity": "HIGH",
+						"taint_path": [f"line {s_line} -> line {c_line}"],
+					})
+
+	return findings
+```
+
+Построчное объяснение (максимально подробно):
+L1: `from __future__ import annotations` включает отложенную обработку аннотаций типов. Это хранит аннотации как строки и снижает риск циклических импортов.
+L2: Пустая строка отделяет future‑импорт от обычных импортов. Это стандартное форматирование.
+L3: `from typing import Any, Dict, List` импортирует типы для аннотаций. Они используются в сигнатуре функции и типах коллекций.
+L4: Пустая строка разделяет импорт и константы.
+L5: Пустая строка — дополнительный визуальный отступ перед списками.
+L6: `_PY_SOURCES = [...]` список строк‑шаблонов, считающихся источниками данных в Python (input, request args/form, argv, env). Это потенциальные «грязные» источники.
+L7: `_PY_SINKS = [...]` список «стоков» в Python (eval/exec/subprocess/os.system). Это места, куда опасно попадание входных данных.
+L8: Пустая строка отделяет Python‑наборы от JS‑наборов.
+L9: `_JS_SOURCES = [...]` список источников данных в JavaScript (req.query/body, location.search, env, window.name).
+L10: `_JS_SINKS = [...]` список опасных стоков в JS (eval, document.write, innerHTML, child_process.exec).
+L11: Пустая строка отделяет наборы источников/стоков от функции анализа.
+L12: Пустая строка — дополнительный визуальный отступ перед функцией.
+L13: `def analyze(ir: Any, rules: List[Dict[str, Any]] | None = None) -> List[Dict[str, Any]]:` объявляет функцию анализа taint. Принимает IR и опциональные правила (сейчас не используются), возвращает список находок.
+L14: Докстринг описывает, что анализ очень простой и работает внутри одного файла.
+L15: Пустая строка в докстринге отделяет описание от пояснения.
+L16: Вторая строка докстринга объясняет логику: если источники и стоки рядом по строкам — фиксируется находка.
+L17: Закрытие докстринга.
+L18: `language = getattr(ir, "language", "")` извлекает язык из IR. Если атрибута нет, берётся пустая строка.
+L19: `findings: List[Dict[str, Any]] = []` создаёт список находок для возврата.
+L20: `lines = getattr(ir, "lines", [])` получает список строк кода из IR, если есть.
+L21: Пустая строка отделяет подготовку данных от логики анализа.
+L22: `if language == "python":` ветка анализа для Python.
+L23: `source_lines = set()` множество номеров строк, где найден источник.
+L24: `sink_calls = []` список стоков в виде кортежей (номер строки, текст строки).
+L25: `for idx, line in enumerate(lines, start=1):` перебирает строки с нумерацией с 1.
+L26: `if any(src in line for src in _PY_SOURCES):` проверяет, встречается ли источник в строке.
+L27: `source_lines.add(idx)` добавляет номер строки в множество источников.
+L28: `for sink in _PY_SINKS:` перебирает возможные стоки.
+L29: `if sink in line:` проверяет, есть ли сток в строке.
+L30: `sink_calls.append((idx, line))` сохраняет строку со стоком.
+L31: `for s_line in sorted(source_lines):` перебирает источники в порядке строк.
+L32: `for c_line, code in sink_calls:` перебирает все найденные стоки.
+L33: `if abs(c_line - s_line) <= 30:  # simple proximity heuristic` проверяет близость источника и стока (30 строк) как простую эвристику.
+L34: `findings.append({` начинает добавление находки в список.
+L35: `"line": c_line,` сохраняет номер строки стока как точку отчёта.
+L36: `"code_snippet": code,` сохраняет текст строки стока как фрагмент кода.
+L37: `"match_type": "taint",` помечает тип совпадения как taint.
+L38: `"severity": "HIGH",` фиксирует серьёзность находки как HIGH.
+L39: `"taint_path": [f"line {s_line} -> line {c_line}"],` сохраняет простой путь источника к стоку (по строкам).
+L40: `})` завершает словарь находки.
+L41: Пустая строка отделяет ветку Python от ветки JavaScript.
+L42: `elif language == "javascript":` ветка анализа для JavaScript.
+L43: `source_lines = set()` множество строк‑источников для JS.
+L44: `sink_calls = []` список стоков для JS.
+L45: `for idx, line in enumerate(lines, start=1):` перебирает строки JS‑кода.
+L46: `if any(src in line for src in _JS_SOURCES):` проверяет наличие источников JS.
+L47: `source_lines.add(idx)` сохраняет строку источника.
+L48: `for sink in _JS_SINKS:` перебирает стоки JS.
+L49: `if sink in line:` проверяет наличие стока.
+L50: `sink_calls.append((idx, line))` сохраняет строку стока.
+L51: `for s_line in sorted(source_lines):` перебирает источники JS.
+L52: `for c_line, code in sink_calls:` перебирает стоки JS.
+L53: `if abs(c_line - s_line) <= 30:` проверяет близость источника и стока.
+L54: `findings.append({` добавляет находку.
+L55: `"line": c_line,` строка стока.
+L56: `"code_snippet": code,` текст строки.
+L57: `"match_type": "taint",` тип находки.
+L58: `"severity": "HIGH",` уровень серьёзности.
+L59: `"taint_path": [f"line {s_line} -> line {c_line}"],` простой путь «источник → сток».
+L60: `})` завершает словарь находки.
+L61: Пустая строка отделяет завершение ветки от возврата результата.
+L62: `return findings` возвращает список найденных уязвимостей.

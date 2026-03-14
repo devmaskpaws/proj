@@ -1,0 +1,49 @@
+name: "Python Security Detector"
+description: "Common security vulnerabilities in Python code"
+tags: [python, security, signature]
+categories: [security]
+language: python
+
+rules:
+  - id: "python_sql_injection"
+    pattern: "(execute|query|exec)\\s*\\(['\"].*\\{\\s*.*['\"]"
+    severity: "HIGH"
+    description: "SQL injection vulnerability - user input embedded in SQL"
+    recommendation: "Use parameterized queries with placeholders"
+    
+  - id: "python_command_injection"
+    pattern: "(os\\.system|subprocess\\.call|subprocess\\.Popen)\\s*\\([^)]*\\+"
+    severity: "CRITICAL"
+    description: "Command injection vulnerability - external input passed to shell"
+    recommendation: "Use subprocess with argument lists instead of string concatenation"
+    
+  - id: "python_pickle_unsafe"
+    pattern: "pickle\\.loads\\s*\\("
+    severity: "HIGH"
+    description: "Unsafe pickle deserialization - can execute arbitrary code"
+    recommendation: "Avoid pickle.loads with untrusted data, use json or safer serialization"
+    
+  - id: "python_eval_danger"
+    pattern: "eval\\s*\\("
+    severity: "CRITICAL"
+    description: "eval() allows arbitrary code execution"
+    recommendation: "Never use eval() with user input, use ast.literal_eval or json"
+    
+  - id: "python_exec_danger"
+    pattern: "exec\\s*\\("
+    severity: "CRITICAL"
+    description: "exec() allows arbitrary code execution"
+    recommendation: "Never use exec() with user input"
+    
+  - id: "python_weak_crypto"
+    pattern: "md5\\(|sha1\\(|DES\\.new|DES3\\.new"
+    severity: "MEDIUM"
+    description: "Weak cryptographic algorithm used"
+    recommendation: "Use SHA-256, SHA-512, or AES for modern security"
+    
+  - id: "python_hardcoded_secret"
+    pattern: "(password|secret|api_key|token)\\s*=\\s*['\"][^'\"]{8,}['\"]"
+    severity: "HIGH"
+    description: "Hardcoded secret or password in source code"
+    recommendation: "Move secrets to environment variables or secure vault"
+

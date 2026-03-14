@@ -1,0 +1,11 @@
+{
+  "name": "sast-test-deps",
+  "version": "1.0.0",
+  "dependencies": {
+    "lodash": "4.17.15",
+    "express": "4.16.4"
+  },
+  "devDependencies": {
+    "minimist": "0.0.8"
+  }
+}

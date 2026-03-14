@@ -1,0 +1,825 @@
+sast_yaml_rules/core/decorators.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+"""
+Decorators and middleware for automatic logging and error handling.
+"""
+
+import time
+import functools
+import traceback
+from typing import Callable, Any, Optional, Dict
+from datetime import datetime, timezone
+import uuid
+
+from .logging import get_logger, get_error_handler, LogLevel, EventType
+
+
+def log_execution_time(func_name: Optional[str] = None, 
+                      log_level: LogLevel = LogLevel.DEBUG,
+                      include_args: bool = False,
+                      include_result: bool = False):
+    """
+    Decorator to log function execution time and performance metrics.
+    
+    Args:
+        func_name: Custom name for the function in logs
+        log_level: Log level for the performance metric
+        include_args: Whether to include function arguments in logs
+        include_result: Whether to include function result in logs
+    """
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            logger = get_logger()
+            start_time = time.time()
+            function_name = func_name or func.__name__
+            
+            # Log function start
+            logger.log_event(
+                LogLevel.DEBUG,
+                EventType.PERFORMANCE_METRIC,
+                f"Function started: {function_name}",
+                metadata={
+                    'function': function_name,
+                    'args_count': len(args),
+                    'kwargs_count': len(kwargs),
+                    'args': args if include_args else None,
+                    'kwargs': kwargs if include_args else None
+                }
+            )
+            
+            try:
+                result = func(*args, **kwargs)
+                duration_ms = (time.time() - start_time) * 1000
+                
+                # Log function completion
+                logger.log_event(
+                    log_level,
+                    EventType.PERFORMANCE_METRIC,
+                    f"Function completed: {function_name}",
+                    duration_ms=duration_ms,
+                    metadata={
+                        'function': function_name,
+                        'duration_ms': duration_ms,
+                        'result': result if include_result else None
+                    }
+                )
+                
+                # Log performance metric
+                logger.log_performance_metric(
+                    f"function.{function_name}.duration",
+                    duration_ms,
+                    "ms",
+                    tags={'function': function_name}
+                )
+                
+                return result
+                
+            except Exception as e:
+                duration_ms = (time.time() - start_time) * 1000
+                
+                # Log function error
+                logger.log_event(
+                    LogLevel.ERROR,
+                    EventType.SYSTEM_ERROR,
+                    f"Function failed: {function_name}",
+                    duration_ms=duration_ms,
+                    error_code=f"FUNCTION_ERROR_{function_name.upper()}",
+                    error_details={
+                        'function': function_name,
+                        'exception_type': type(e).__name__,
+                        'traceback': traceback.format_exc(),
+                        'args': args if include_args else None,
+                        'kwargs': kwargs if include_args else None
+                    }
+                )
+                
+                raise
+        
+        return wrapper
+    return decorator
+
+
+def log_api_request(include_body: bool = False, 
+                   include_response: bool = False,
+                   log_level: LogLevel = LogLevel.INFO):
+    """
+    Decorator for FastAPI endpoints to automatically log API requests.
+    
+    Args:
+        include_body: Whether to include request body in logs
+        include_response: Whether to include response body in logs
+        log_level: Log level for the API request
+    """
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        async def wrapper(*args, **kwargs):
+            logger = get_logger()
+            start_time = time.time()
+            request_id = str(uuid.uuid4())
+            
+            # Extract request information
+            request = None
+            user_id = None
+            for arg in args:
+                if hasattr(arg, 'method') and hasattr(arg, 'url'):
+                    request = arg
+                    break
+            
+            # Extract user_id from kwargs or request
+            if 'token' in kwargs:
+                # This is likely a FastAPI endpoint with token parameter
+                pass  # We'll log this separately
+            
+            # Log API request start
+            if request:
+                logger.log_api_request(
+                    method=getattr(request, 'method', 'UNKNOWN'),
+                    path=getattr(request, 'url', {}).get('path', 'UNKNOWN'),
+                    user_id=user_id,
+                    request_id=request_id,
+                    ip_address=getattr(request, 'client', {}).get('host', None),
+                    user_agent=request.headers.get('user-agent'),
+                    metadata={
+                        'request_id': request_id,
+                        'body': str(request.body) if include_body and hasattr(request, 'body') else None
+                    }
+                )
+            
+            try:
+                result = await func(*args, **kwargs)
+                duration_ms = (time.time() - start_time) * 1000
+                
+                # Log API request completion
+                if request:
+                    logger.log_api_request(
+                        method=getattr(request, 'method', 'UNKNOWN'),
+                        path=getattr(request, 'url', {}).get('path', 'UNKNOWN'),
+                        user_id=user_id,
+                        duration_ms=duration_ms,
+                        status_code=200,  # Assuming success
+                        request_id=request_id,
+                        ip_address=getattr(request, 'client', {}).get('host', None),
+                        user_agent=request.headers.get('user-agent'),
+                        metadata={
+                            'request_id': request_id,
+                            'response': result if include_response else None
+                        }
+                    )
+                
+                return result
+                
+            except Exception as e:
+                duration_ms = (time.time() - start_time) * 1000
+                
+                # Log API error
+                if request:
+                    logger.log_api_error(
+                        method=getattr(request, 'method', 'UNKNOWN'),
+                        path=getattr(request, 'url', {}).get('path', 'UNKNOWN'),
+                        error=e,
+                        user_id=user_id,
+                        request_id=request_id,
+                        ip_address=getattr(request, 'client', {}).get('host', None),
+                        user_agent=request.headers.get('user-agent')
+                    )
+                
+                raise
+        
+        return wrapper
+    return decorator
+
+
+def handle_errors(error_code: Optional[str] = None,
+                 return_error_response: bool = True,
+                 log_error: bool = True):
+    """
+    Decorator to handle errors gracefully with logging and optional error response.
+    
+    Args:
+        error_code: Custom error code for this function
+        return_error_response: Whether to return a structured error response
+        log_error: Whether to log the error
+    """
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            error_handler = get_error_handler()
+            logger = get_logger()
+            
+            try:
+                return func(*args, **kwargs)
+                
+            except Exception as e:
+                if log_error:
+                    error_response = error_handler.handle_error(
+                        error=e,
+                        error_code=error_code,
+                        metadata={
+                            'function': func.__name__,
+                            'args_count': len(args),
+                            'kwargs_count': len(kwargs)
+                        }
+                    )
+                
+                if return_error_response:
+                    return {
+                        'error': True,
+                        'error_code': error_code or f"FUNCTION_ERROR_{func.__name__.upper()}",
+                        'message': str(e),
+                        'timestamp': datetime.now(timezone.utc).isoformat()
+                    }
+                else:
+                    raise
+        
+        return wrapper
+    return decorator
+
+
+def log_scan_activity(scan_id_param: str = 'scan_id',
+                     user_id_param: str = 'user_id'):
+    """
+    Decorator to automatically log scan-related activities.
+    
+    Args:
+        scan_id_param: Parameter name for scan_id
+        user_id_param: Parameter name for user_id
+    """
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            logger = get_logger()
+            scan_id = kwargs.get(scan_id_param)
+            user_id = kwargs.get(user_id_param)
+            
+            # Log function start
+            logger.log_event(
+                LogLevel.INFO,
+                EventType.SCAN_STARTED,
+                f"Scan activity started: {func.__name__}",
+                user_id=user_id,
+                scan_id=scan_id,
+                metadata={
+                    'function': func.__name__,
+                    'activity_type': 'scan_activity'
+                }
+            )
+            
+            try:
+                result = func(*args, **kwargs)
+                
+                # Log function completion
+                logger.log_event(
+                    LogLevel.INFO,
+                    EventType.SCAN_COMPLETED,
+                    f"Scan activity completed: {func.__name__}",
+                    user_id=user_id,
+                    scan_id=scan_id,
+                    metadata={
+                        'function': func.__name__,
+                        'activity_type': 'scan_activity',
+                        'success': True
+                    }
+                )
+                
+                return result
+                
+            except Exception as e:
+                # Log function error
+                logger.log_scan_error(
+                    scan_id=scan_id or 'unknown',
+                    user_id=user_id or 'unknown',
+                    error=e,
+                    metadata={
+                        'function': func.__name__,
+                        'activity_type': 'scan_activity'
+                    }
+                )
+                
+                raise
+        
+        return wrapper
+    return decorator
+
+
+def log_user_activity(activity_type: str,
+                     user_id_param: str = 'user_id'):
+    """
+    Decorator to automatically log user activities.
+    
+    Args:
+        activity_type: Type of user activity
+        user_id_param: Parameter name for user_id
+    """
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            logger = get_logger()
+            user_id = kwargs.get(user_id_param)
+            
+            # Log activity start
+            logger.log_event(
+                LogLevel.INFO,
+                EventType.USER_LOGIN if activity_type == 'login' else EventType.API_REQUEST,
+                f"User activity: {activity_type}",
+                user_id=user_id,
+                metadata={
+                    'function': func.__name__,
+                    'activity_type': activity_type
+                }
+            )
+            
+            try:
+                result = func(*args, **kwargs)
+                
+                # Log activity completion
+                logger.log_event(
+                    LogLevel.INFO,
+                    EventType.USER_LOGOUT if activity_type == 'logout' else EventType.API_REQUEST,
+                    f"User activity completed: {activity_type}",
+                    user_id=user_id,
+                    metadata={
+                        'function': func.__name__,
+                        'activity_type': activity_type,
+                        'success': True
+                    }
+                )
+                
+                return result
+                
+            except Exception as e:
+                # Log activity error
+                logger.log_event(
+                    LogLevel.ERROR,
+                    EventType.API_ERROR,
+                    f"User activity failed: {activity_type}",
+                    user_id=user_id,
+                    error_code=f"USER_ACTIVITY_ERROR_{activity_type.upper()}",
+                    error_details={
+                        'function': func.__name__,
+                        'activity_type': activity_type,
+                        'exception_type': type(e).__name__,
+                        'traceback': traceback.format_exc()
+                    }
+                )
+                
+                raise
+        
+        return wrapper
+    return decorator
+
+
+class PerformanceTimer:
+    """Context manager for timing operations."""
+    
+    def __init__(self, operation_name: str, log_metric: bool = True):
+        self.operation_name = operation_name
+        self.log_metric = log_metric
+        self.logger = get_logger()
+        self.start_time = None
+        self.duration_ms = None
+    
+    def __enter__(self):
+        self.start_time = time.time()
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.start_time:
+            self.duration_ms = (time.time() - self.start_time) * 1000
+            
+            if self.log_metric:
+                self.logger.log_performance_metric(
+                    f"operation.{self.operation_name}.duration",
+                    self.duration_ms,
+                    "ms",
+                    tags={'operation': self.operation_name}
+                )
+    
+    def get_duration_ms(self) -> Optional[float]:
+        """Get the duration in milliseconds."""
+        return self.duration_ms
+
+
+def create_request_context(request_id: Optional[str] = None) -> Dict[str, Any]:
+    """Create a request context for error tracking."""
+    if not request_id:
+        request_id = str(uuid.uuid4())
+    
+    return {
+        'request_id': request_id,
+        'timestamp': datetime.now(timezone.utc).isoformat()
+    }
+```
+
+Построчное объяснение (очень-очень подробно):
+L1: Начало многострочного строкового литерала — это модульный докстринг. Он описывает файл целиком и становится доступным как `__doc__` у модуля.
+L2: Текст докстринга сообщает назначение модуля: здесь собраны декораторы и промежуточная логика для автоматического логирования и обработки ошибок. Это помогает понять роль файла в проекте.
+L3: Завершение докстринга тройными кавычками. На этом описание модуля заканчивается.
+L4: Пустая строка отделяет докстринг от импортов, улучшая читаемость структуры файла.
+L5: Импорт `time` нужен для измерения длительности выполнения функций и операций (например, `time.time()` используется для тайминга).
+L6: Импорт `functools` используется для `functools.wraps`, чтобы сохранять имя и докстринг исходной функции при декорировании.
+L7: Импорт `traceback` нужен для формирования текстового стека вызовов при ошибках, чтобы логировать подробности исключений.
+L8: Импорт типов `Callable`, `Any`, `Optional`, `Dict` из `typing` применяется для аннотаций функций и повышает ясность API модуля.
+L9: Импорт `datetime` и `timezone` нужен для создания временных меток в UTC при формировании ответов об ошибках.
+L10: Импорт `uuid` используется для генерации уникальных идентификаторов запросов, чтобы связывать логи с конкретными вызовами.
+L11: Пустая строка визуально отделяет стандартные импорты от внутренних импортов проекта.
+L12: Импорт из локального модуля `.logging` даёт логгер, обработчик ошибок и перечисления уровней/типов событий — это основа всех логирующих декораторов в файле.
+L13: Пустая строка — визуальный разделитель перед определениями функций.
+L14: Ещё одна пустая строка, чтобы отделить блок импортов от первой функции более заметно.
+L15: Начало объявления функции‑фабрики декоратора `log_execution_time`; параметр `func_name` позволяет задать имя функции в логах вручную.
+L16: Продолжение списка параметров: `log_level` задаёт уровень логирования метрик и по умолчанию равен `DEBUG`.
+L17: Продолжение параметров: `include_args` управляет тем, будут ли аргументы функции логироваться.
+L18: Завершение сигнатуры: `include_result` задаёт логирование результата, и двоеточие начинает тело функции.
+L19: Открывается докстринг функции `log_execution_time`, который будет доступен как описание этого декоратора.
+L20: Строка докстринга поясняет, что декоратор измеряет время выполнения и логирует метрики производительности.
+L21: Пустая строка внутри докстринга визуально отделяет описание от секции аргументов.
+L22: Метка `Args:` обозначает начало списка аргументов в документации функции.
+L23: Описание `func_name` объясняет, что это пользовательское имя функции в логах.
+L24: Описание `log_level` говорит, на каком уровне будут записываться метрики.
+L25: Описание `include_args` фиксирует, что это флаг включения аргументов в логи.
+L26: Описание `include_result` фиксирует, что это флаг включения результата в логи.
+L27: Закрытие докстринга тройными кавычками.
+L28: Объявляется внутренняя функция `decorator`, которая принимает декорируемую функцию и возвращает обёртку — типичный паттерн параметризованных декораторов.
+L29: Декоратор `@functools.wraps(func)` переносит метаданные исходной функции (имя, модуль, докстринг) на обёртку.
+L30: Определяется обёртка `wrapper` с `*args, **kwargs`, чтобы принимать любые аргументы оригинальной функции.
+L31: Получается экземпляр логгера через `get_logger()` — дальше все события пишутся через него.
+L32: Фиксируется стартовое время вызова функции, чтобы потом вычислить длительность выполнения.
+L33: Выбирается имя функции для логов: либо заданное пользователем, либо реальное `__name__` функции.
+L34: Пустая строка отделяет подготовку контекста от первого блока логирования.
+L35: Комментарий отмечает, что дальше идёт логирование старта функции.
+L36: Вызов `logger.log_event` начинает логирование события запуска функции.
+L37: Передаётся уровень логирования `DEBUG` — стартовые события пишутся на подробном уровне.
+L38: Указывается тип события `PERFORMANCE_METRIC`, чтобы логгер знал категорию записи.
+L39: Текст сообщения формируется с именем функции, чтобы лог был читаемым.
+L40: Начало словаря `metadata`, куда складываются дополнительные данные о вызове.
+L41: В метаданные записывается имя функции для последующей фильтрации/поиска.
+L42: В метаданные добавляется количество позиционных аргументов.
+L43: В метаданные добавляется количество именованных аргументов.
+L44: В метаданные может попасть список `args`, но только если включён `include_args`.
+L45: В метаданные могут попасть `kwargs`, также только при включённом флаге.
+L46: Закрытие словаря метаданных.
+L47: Завершение вызова `logger.log_event` для старта функции.
+L48: Пустая строка разделяет логирование старта и основной `try`‑блок.
+L49: Начало `try`‑блока для безопасного выполнения функции и перехвата ошибок.
+L50: Непосредственный вызов декорируемой функции с теми же аргументами.
+L51: Вычисляется длительность выполнения в миллисекундах.
+L52: Пустая строка отделяет вычисление длительности от логирования завершения.
+L53: Комментарий обозначает следующий блок — логирование завершения функции.
+L54: Вызов `logger.log_event` для события завершения функции.
+L55: Передаётся уровень `log_level`, заданный при создании декоратора.
+L56: Указывается тот же тип события `PERFORMANCE_METRIC` для метрик производительности.
+L57: Формируется текст сообщения о завершении функции.
+L58: В событие явно добавляется поле `duration_ms` — ключевая метрика выполнения.
+L59: Начало словаря `metadata` для детализации события завершения.
+L60: В метаданные снова добавляется имя функции.
+L61: В метаданные кладётся вычисленная длительность, чтобы её можно было анализировать в логах.
+L62: В метаданные при необходимости добавляется результат выполнения функции.
+L63: Закрывается словарь метаданных.
+L64: Завершается вызов `logger.log_event` для завершения функции.
+L65: Пустая строка отделяет логирование завершения от логирования метрики.
+L66: Комментарий указывает на отдельный вызов записи метрики производительности.
+L67: Вызов `logger.log_performance_metric` записывает числовую метрику в специализированный канал/формат.
+L68: Имя метрики формируется как `function.<имя>.duration`, что удобно для агрегирования.
+L69: Передаётся численное значение длительности в миллисекундах.
+L70: Указывается единица измерения (`ms`).
+L71: Добавляются теги для метрики, чтобы можно было фильтровать по функции.
+L72: Завершение вызова `log_performance_metric`.
+L73: Пустая строка отделяет метрики от возврата результата.
+L74: Возвращается результат работы оригинальной функции — декоратор не должен менять поведение.
+L75: Пустая строка — визуальное отделение перед обработкой исключений.
+L76: Начало блока `except`, который перехватывает любые исключения.
+L77: Даже при ошибке вычисляется длительность работы до падения.
+L78: Пустая строка разделяет вычисление времени и логирование ошибки.
+L79: Комментарий поясняет, что дальше — логирование ошибки выполнения функции.
+L80: Вызов `logger.log_event` фиксирует ошибку в логах.
+L81: Уровень логирования `ERROR` сообщает о проблеме высокой важности.
+L82: Тип события `SYSTEM_ERROR` классифицирует запись как системную ошибку.
+L83: Сообщение содержит имя функции и факт неудачи.
+L84: В событие добавляется длительность выполнения до ошибки.
+L85: Формируется код ошибки на основе имени функции, чтобы легче искать и группировать.
+L86: Начало словаря `error_details` с подробностями исключения.
+L87: Записывается имя функции, где произошло исключение.
+L88: Записывается тип исключения (класс ошибки) для диагностики.
+L89: Полный traceback преобразуется в строку для логов.
+L90: При необходимости добавляются исходные позиционные аргументы.
+L91: При необходимости добавляются именованные аргументы.
+L92: Закрытие словаря `error_details`.
+L93: Завершение вызова `logger.log_event` для ошибки.
+L94: Пустая строка отделяет логирование ошибки от повторного выброса исключения.
+L95: `raise` повторно выбрасывает исключение, сохраняя стандартное поведение функции.
+L96: Пустая строка закрывает блок `except` и визуально отделяет его от конца обёртки.
+L97: Возвращается функция‑обёртка `wrapper` из внутреннего `decorator`.
+L98: `return decorator` возвращает сам декоратор наружу, завершая фабрику декоратора.
+L99: Пустая строка разделяет определения разных декораторов.
+L100: Ещё одна пустая строка для визуального разделения больших блоков.
+L101: Начало объявления `log_api_request` — декоратора для логирования HTTP‑запросов; параметр `include_body` управляет логированием тела.
+L102: Продолжение сигнатуры: параметр `include_response` включает логирование ответа.
+L103: Завершение сигнатуры с `log_level`, задающим уровень логирования, и двоеточием.
+L104: Открывается докстринг для `log_api_request`.
+L105: Строка докстринга описывает, что декоратор рассчитан на FastAPI‑эндпоинты.
+L106: Пустая строка в докстринге отделяет описание от списка аргументов.
+L107: Метка `Args:` начинает перечень аргументов.
+L108: Описание `include_body` поясняет, будет ли тело запроса включено в лог.
+L109: Описание `include_response` поясняет, будет ли тело ответа включено в лог.
+L110: Описание `log_level` указывает, на каком уровне логируются события API.
+L111: Закрытие докстринга.
+L112: Внутренняя функция `decorator` принимает конкретный обработчик API.
+L113: `@functools.wraps(func)` сохраняет метаданные исходного обработчика.
+L114: Объявляется асинхронная обёртка `wrapper`, потому что FastAPI‑эндпоинты обычно асинхронные.
+L115: Получается логгер для дальнейших событий.
+L116: Фиксируется время начала запроса.
+L117: Генерируется `request_id` через UUID, чтобы связать старт и завершение одного запроса.
+L118: Пустая строка отделяет подготовку контекста от извлечения данных о запросе.
+L119: Комментарий поясняет, что дальше извлекается информация о запросе.
+L120: Переменная `request` инициализируется `None` — пока объект запроса не найден.
+L121: `user_id` инициализируется `None` — место для будущего идентификатора пользователя.
+L122: Цикл по аргументам, чтобы найти объект запроса среди параметров функции.
+L123: Проверка наличия атрибутов `method` и `url` — эвристика распознавания объекта запроса.
+L124: Если найден, присваиваем `request = arg` для дальнейшего логирования.
+L125: `break` завершает поиск после первого найденного объекта запроса.
+L126: Пустая строка разделяет извлечение запроса и анализ пользователя.
+L127: Комментарий говорит, что дальше попытка извлечь `user_id` из аргументов.
+L128: Проверка наличия `token` в `kwargs` — намёк на авторизационный параметр.
+L129: Комментарий предполагает, что это FastAPI‑эндпоинт с токеном.
+L130: `pass` — заглушка: фактическое извлечение пользователя не реализовано здесь.
+L131: Пустая строка отделяет подготовку от логирования старта запроса.
+L132: Комментарий обозначает начало логирования API‑запроса.
+L133: Проверяется, есть ли объект `request`; логирование выполняется только если он найден.
+L134: Вызов `logger.log_api_request` записывает старт запроса в логи.
+L135: В лог передаётся HTTP‑метод, если его нет — используется `UNKNOWN`.
+L136: Передаётся путь из URL; если структура отличается, используется `UNKNOWN`.
+L137: В лог добавляется `user_id` (сейчас это `None`, но поле готово для будущего).
+L138: В лог добавляется `request_id`, чтобы связать события.
+L139: В лог добавляется IP‑адрес клиента, если он доступен в `request.client`.
+L140: В лог записывается User‑Agent из заголовков запроса.
+L141: Начало словаря `metadata` для дополнительных данных о запросе.
+L142: В метаданные кладётся `request_id`, дублируя его для удобства поиска.
+L143: В метаданные добавляется тело запроса, если флаг `include_body` включён и у запроса есть `body`.
+L144: Закрытие словаря `metadata`.
+L145: Завершение вызова `log_api_request` для старта запроса.
+L146: Пустая строка отделяет логирование старта от выполнения обработчика.
+L147: Начало `try`‑блока для выполнения эндпоинта и обработки ошибок.
+L148: Вызывается оригинальная асинхронная функция обработчика.
+L149: Вычисляется длительность выполнения запроса в миллисекундах.
+L150: Пустая строка отделяет вычисление длительности от логирования завершения.
+L151: Комментарий указывает на блок логирования завершения API‑запроса.
+L152: Проверка наличия объекта `request` перед логированием окончания.
+L153: Вызов `logger.log_api_request` фиксирует завершение запроса.
+L154: Логируется метод запроса.
+L155: Логируется путь запроса.
+L156: Логируется `user_id`.
+L157: Логируется `duration_ms` для анализа времени ответа.
+L158: Логируется статус `200` как условно успешный (здесь явно допущение).
+L159: Логируется `request_id` для связи старта и завершения.
+L160: Логируется IP клиента.
+L161: Логируется User‑Agent.
+L162: Начало словаря метаданных для завершения запроса.
+L163: В метаданные добавляется `request_id`.
+L164: В метаданные может попасть ответ, если включён `include_response`.
+L165: Закрытие метаданных.
+L166: Завершение вызова `logger.log_api_request` для окончания запроса.
+L167: Пустая строка отделяет логирование завершения от возврата результата.
+L168: Возвращается результат оригинального обработчика.
+L169: Пустая строка разделяет нормальный путь выполнения и обработку ошибок.
+L170: Начало `except`‑блока для обработки исключений во время запроса.
+L171: Рассчитывается длительность даже в случае ошибки.
+L172: Пустая строка отделяет вычисление длительности от логирования ошибки.
+L173: Комментарий обозначает блок логирования ошибок API.
+L174: Проверяется наличие `request`, чтобы логировать ошибку с контекстом запроса.
+L175: Вызов `logger.log_api_error` записывает ошибку запроса.
+L176: Логируется метод запроса.
+L177: Логируется путь запроса.
+L178: В лог передаётся само исключение `e`.
+L179: Логируется `user_id`.
+L180: Логируется `request_id`.
+L181: Логируется IP‑адрес клиента.
+L182: Логируется User‑Agent.
+L183: Завершение вызова `log_api_error`.
+L184: Пустая строка отделяет логирование ошибки от повторного выброса исключения.
+L185: `raise` повторно выбрасывает ошибку, чтобы поведение эндпоинта не менялось.
+L186: Пустая строка завершает блок `except` и отделяет его от возврата обёртки.
+L187: Возвращается обёртка `wrapper` из внутреннего `decorator`.
+L188: Возвращается сам `decorator` из `log_api_request`.
+L189: Пустая строка разделяет блоки определений.
+L190: Ещё одна пустая строка для визуального отделения.
+L191: Начало объявления `handle_errors` — декоратора обработки ошибок; параметр `error_code` задаёт код ошибки.
+L192: Продолжение параметров: `return_error_response` включает возврат структурированного ответа вместо исключения.
+L193: Продолжение параметров: `log_error` включает логирование ошибки.
+L194: Открывается докстринг для `handle_errors`.
+L195: Описание сообщает, что декоратор логирует ошибки и может возвращать ответ.
+L196: Пустая строка отделяет описание от списка аргументов.
+L197: Метка `Args:` начинает описание параметров.
+L198: Описание `error_code` — пользовательский код ошибки для этой функции.
+L199: Описание `return_error_response` — возвращать ли JSON‑подобный ответ вместо исключения.
+L200: Описание `log_error` — логировать ли ошибку.
+L201: Закрытие докстринга.
+L202: Внутренний `decorator` принимает функцию и возвращает обёртку.
+L203: `@functools.wraps(func)` сохраняет метаданные исходной функции.
+L204: Объявляется синхронная обёртка `wrapper` для выполнения функции и перехвата исключений.
+L205: Получается обработчик ошибок через `get_error_handler()` — централизованный механизм проекта.
+L206: Получается логгер для записи событий об ошибках.
+L207: Пустая строка разделяет подготовку и основной `try`‑блок.
+L208: Начало `try`‑блока для выполнения исходной функции.
+L209: Выполняется оригинальная функция, результат немедленно возвращается.
+L210: Пустая строка отделяет нормальный путь выполнения от блока `except`.
+L211: Начало обработки исключений.
+L212: Проверка флага `log_error` — логировать ошибку только если разрешено.
+L213: Вызов `error_handler.handle_error` создаёт структурированную информацию об ошибке и логирует её.
+L214: В обработчик передаётся объект исключения.
+L215: В обработчик передаётся пользовательский код ошибки (если он задан).
+L216: Начало словаря метаданных для обработчика ошибок.
+L217: В метаданные добавляется имя функции, в которой произошла ошибка.
+L218: В метаданные добавляется количество позиционных аргументов.
+L219: В метаданные добавляется количество именованных аргументов.
+L220: Закрытие словаря метаданных.
+L221: Завершение вызова `handle_error`; переменная `error_response` создаётся, но дальше не используется напрямую.
+L222: Пустая строка разделяет логирование ошибки и формирование ответа.
+L223: Проверка `return_error_response` — возвращать ли структурированный ответ.
+L224: Начало словаря ответа об ошибке.
+L225: Поле `'error': True` явно обозначает, что это ошибка.
+L226: Поле `error_code` — либо переданный код, либо автоматически сформированный по имени функции.
+L227: Поле `message` — текст ошибки из исключения.
+L228: Поле `timestamp` — текущая метка времени в UTC, что упрощает корреляцию логов.
+L229: Закрытие словаря ответа.
+L230: Ветка `else` означает, что ответ не возвращается, а ошибка должна быть поднята.
+L231: `raise` пробрасывает исключение наверх, сохраняя стандартное поведение.
+L232: Пустая строка отделяет блок `except` от конца обёртки.
+L233: Возврат `wrapper` из `decorator`.
+L234: Возврат `decorator` из `handle_errors`.
+L235: Пустая строка разделяет блоки декораторов.
+L236: Ещё одна пустая строка для визуального отделения.
+L237: Начало объявления `log_scan_activity` — декоратора логирования активности сканирования; параметр задаёт имя аргумента `scan_id`.
+L238: Продолжение сигнатуры: параметр `user_id_param` задаёт имя аргумента пользователя.
+L239: Открывается докстринг для `log_scan_activity`.
+L240: Описание сообщает, что декоратор автоматически логирует активность сканирования.
+L241: Пустая строка отделяет описание от списка аргументов.
+L242: Метка `Args:` начинает описание параметров.
+L243: Описание `scan_id_param` — имя параметра, содержащего `scan_id`.
+L244: Описание `user_id_param` — имя параметра, содержащего `user_id`.
+L245: Закрытие докстринга.
+L246: Внутренний `decorator` принимает функцию и возвращает обёртку.
+L247: `@functools.wraps(func)` сохраняет метаданные функции сканирования.
+L248: Объявляется обёртка `wrapper` для перехвата и логирования.
+L249: Получение логгера, чтобы записывать события сканирования.
+L250: Из `kwargs` извлекается `scan_id` по указанному имени параметра.
+L251: Из `kwargs` извлекается `user_id` по указанному имени параметра.
+L252: Пустая строка отделяет подготовку контекста от логирования старта.
+L253: Комментарий обозначает начало логирования старта операции.
+L254: `logger.log_event` записывает событие начала сканирования.
+L255: Уровень `INFO` указывает, что это нормальное информативное событие.
+L256: Тип события `SCAN_STARTED` классифицирует начало сканирования.
+L257: Сообщение содержит имя функции, чтобы понимать, какая операция запустилась.
+L258: В событие добавляется `user_id`, если он известен.
+L259: В событие добавляется `scan_id`, чтобы связать логи в рамках одного скана.
+L260: Начало метаданных события.
+L261: В метаданные записывается имя функции.
+L262: В метаданные добавляется тип активности `scan_activity` для фильтрации.
+L263: Закрытие метаданных.
+L264: Завершение вызова `log_event` для старта.
+L265: Пустая строка отделяет старт от основного выполнения.
+L266: Начало `try`‑блока выполнения исходной функции.
+L267: Вызывается исходная функция сканирования и сохраняется результат.
+L268: Пустая строка перед логированием успешного завершения.
+L269: Комментарий указывает блок логирования завершения.
+L270: `logger.log_event` записывает событие завершения скана.
+L271: Уровень `INFO` показывает, что завершение успешное.
+L272: Тип события `SCAN_COMPLETED` для классификации.
+L273: Сообщение включает имя функции, завершившейся.
+L274: В событие добавляется `user_id`.
+L275: В событие добавляется `scan_id`.
+L276: Начало словаря метаданных.
+L277: Имя функции сохраняется в метаданных.
+L278: Тип активности сохраняется для фильтрации.
+L279: Флаг `success: True` явно говорит об успехе.
+L280: Закрытие словаря метаданных.
+L281: Завершение вызова `log_event` для окончания скана.
+L282: Пустая строка отделяет логирование завершения от возврата.
+L283: Возвращается результат исходной функции.
+L284: Пустая строка отделяет нормальный путь от обработки ошибок.
+L285: Начало `except`‑блока для обработки исключений при сканировании.
+L286: Комментарий указывает, что логируется ошибка функции.
+L287: Вызов `logger.log_scan_error` записывает ошибку сканирования.
+L288: В лог передаётся `scan_id`, а если он отсутствует — строка `'unknown'`.
+L289: Аналогично передаётся `user_id` или `'unknown'`.
+L290: В лог передаётся само исключение `e`.
+L291: Начало метаданных ошибки.
+L292: В метаданные записывается имя функции.
+L293: В метаданные добавляется тип активности.
+L294: Закрытие метаданных.
+L295: Завершение вызова `log_scan_error`.
+L296: Пустая строка отделяет логирование ошибки от повторного выброса.
+L297: `raise` повторно выбрасывает исключение.
+L298: Пустая строка отделяет обработку ошибки от возврата обёртки.
+L299: Возвращается обёртка `wrapper`.
+L300: Возвращается декоратор `decorator`.
+L301: Пустая строка разделяет блоки декораторов.
+L302: Ещё одна пустая строка для читаемости.
+L303: Начало объявления `log_user_activity` — декоратора логирования действий пользователя; параметр задаёт тип активности.
+L304: Продолжение сигнатуры с параметром имени `user_id`.
+L305: Открывается докстринг `log_user_activity`.
+L306: Описание говорит, что декоратор автоматически логирует пользовательские действия.
+L307: Пустая строка отделяет описание от списка аргументов.
+L308: Метка `Args:` начинает перечень аргументов.
+L309: Описание `activity_type` — тип активности (например, логин/логаут).
+L310: Описание `user_id_param` — имя параметра с идентификатором пользователя.
+L311: Закрытие докстринга.
+L312: Объявляется внутренний `decorator`.
+L313: `@functools.wraps(func)` сохраняет метаданные исходной функции.
+L314: Объявляется обёртка `wrapper`.
+L315: Получается логгер для записи пользовательских событий.
+L316: Из `kwargs` извлекается `user_id` по заданному имени.
+L317: Пустая строка отделяет подготовку от логирования старта активности.
+L318: Комментарий обозначает начало логирования активности.
+L319: `logger.log_event` фиксирует событие старта активности пользователя.
+L320: Уровень `INFO` показывает обычное событие.
+L321: Тип события зависит от `activity_type`: если это `login`, то `USER_LOGIN`, иначе `API_REQUEST`.
+L322: Сообщение содержит тип активности.
+L323: В событие включается `user_id`.
+L324: Начало словаря метаданных.
+L325: В метаданные записывается имя функции.
+L326: В метаданные добавляется `activity_type`.
+L327: Закрытие метаданных.
+L328: Завершение вызова `log_event`.
+L329: Пустая строка отделяет логирование старта от вызова функции.
+L330: Начало `try`‑блока выполнения исходной функции.
+L331: Выполняется оригинальная функция, результат сохраняется.
+L332: Пустая строка перед логированием завершения активности.
+L333: Комментарий указывает на блок логирования завершения.
+L334: `logger.log_event` фиксирует завершение активности пользователя.
+L335: Уровень `INFO` — обычное завершение без ошибки.
+L336: Тип события зависит от активности: если `logout`, то `USER_LOGOUT`, иначе `API_REQUEST`.
+L337: Сообщение сообщает о завершении активности.
+L338: В событие включается `user_id`.
+L339: Начало словаря метаданных.
+L340: Имя функции сохраняется в метаданных.
+L341: Тип активности сохраняется в метаданных.
+L342: Флаг `success: True` показывает успешное завершение.
+L343: Закрытие словаря метаданных.
+L344: Завершение вызова `log_event`.
+L345: Пустая строка отделяет логирование завершения от возврата результата.
+L346: Возвращается результат оригинальной функции.
+L347: Пустая строка отделяет нормальный путь от блока обработки ошибок.
+L348: Начало `except`‑блока для ошибок в пользовательской активности.
+L349: Комментарий обозначает логирование ошибки активности.
+L350: `logger.log_event` записывает событие ошибки активности.
+L351: Уровень `ERROR` фиксирует серьёзность проблемы.
+L352: Тип события `API_ERROR` классифицирует ошибку как ошибку API.
+L353: Сообщение говорит, что активность не удалась.
+L354: В событие включается `user_id`.
+L355: Формируется код ошибки на основе типа активности.
+L356: Начало словаря `error_details` с деталями ошибки.
+L357: В деталях указывается имя функции.
+L358: В деталях сохраняется тип активности.
+L359: В деталях сохраняется тип исключения.
+L360: В деталях сохраняется полный traceback для диагностики.
+L361: Закрытие словаря `error_details`.
+L362: Завершение вызова `log_event` для ошибки.
+L363: Пустая строка отделяет логирование ошибки от повторного выброса.
+L364: `raise` пробрасывает исключение дальше.
+L365: Пустая строка отделяет блок `except` от возврата обёртки.
+L366: Возвращается обёртка `wrapper`.
+L367: Возвращается декоратор `decorator`.
+L368: Пустая строка разделяет блоки (функции/классы).
+L369: Ещё одна пустая строка для визуального разделения перед классом.
+L370: Объявление класса `PerformanceTimer`, который выступает контекстным менеджером для измерения времени.
+L371: Докстринг класса объясняет назначение: таймер для операций.
+L372: Пустая строка отделяет докстринг от методов класса.
+L373: Начало конструктора `__init__`; параметры: имя операции и флаг логирования метрики.
+L374: Сохраняется имя операции в экземпляре; оно используется при формировании имени метрики.
+L375: Сохраняется флаг `log_metric`, чтобы можно было отключать запись метрики.
+L376: Получается логгер, который будет использоваться для записи метрик.
+L377: `start_time` инициализируется `None`, будет заполнен при входе в контекст.
+L378: `duration_ms` инициализируется `None`, позже хранит длительность.
+L379: Пустая строка отделяет конструктор от метода `__enter__`.
+L380: Начало `__enter__` — метод вызывается при входе в `with`.
+L381: Запоминается текущее время как старт измерения.
+L382: Возвращается `self`, чтобы пользователь мог читать длительность позже.
+L383: Пустая строка разделяет `__enter__` и `__exit__`.
+L384: Начало `__exit__` — вызывается при выходе из `with`.
+L385: Проверка, что `start_time` установлен (защита от использования без входа).
+L386: Вычисляется длительность операции в миллисекундах.
+L387: Пустая строка отделяет расчёт длительности от логирования метрики.
+L388: Проверка флага `log_metric` — записывать ли метрику.
+L389: Вызов `log_performance_metric` для записи метрики операции.
+L390: Имя метрики формируется как `operation.<имя>.duration`.
+L391: Значение метрики — длительность в миллисекундах.
+L392: Указывается единица измерения `ms`.
+L393: В теги добавляется имя операции для фильтрации.
+L394: Завершение вызова `log_performance_metric`.
+L395: Пустая строка завершает `__exit__`.
+L396: Начало метода `get_duration_ms` для получения длительности извне.
+L397: Докстринг метода поясняет, что он возвращает длительность в миллисекундах.
+L398: Возвращается значение `self.duration_ms` (или `None`, если измерение не проводилось).
+L399: Пустая строка отделяет класс от следующей функции.
+L400: Ещё одна пустая строка для визуального разделения.
+L401: Начало функции `create_request_context` — она создаёт контекст запроса для трекинга ошибок.
+L402: Докстринг объясняет, что функция формирует контекст запроса для логов/ошибок.
+L403: Проверяется, передан ли `request_id`; если нет — нужно создать новый.
+L404: Генерация `request_id` с помощью UUID обеспечивает уникальность идентификатора.
+L405: Пустая строка отделяет генерацию ID от формирования структуры ответа.
+L406: Начало возврата словаря контекста запроса.
+L407: Поле `request_id` кладётся в контекст.
+L408: Поле `timestamp` фиксирует момент создания контекста в UTC и формате ISO.
+L409: Закрытие словаря — функция возвращает готовый контекст.

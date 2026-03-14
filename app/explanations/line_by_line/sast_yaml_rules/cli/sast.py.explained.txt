@@ -1,0 +1,59 @@
+sast_yaml_rules/cli/sast.py line-by-line (very detailed)
+L1: Enables postponed evaluation of annotations (PEP 563/649 style) so type hints are stored as strings; this avoids forward-reference issues at runtime.
+L2: Blank line for readability separating imports.
+L3: Imports argparse, the standard library module for building CLI interfaces; used to parse command-line options.
+L4: Imports os to access filesystem utilities like abspath; used later for output paths.
+L5: Blank line separating standard library from project imports.
+L6: Imports ScanParams dataclass and scan function from the core engine; these are used to configure and execute scans.
+L7: Imports write_html from the report module; used to emit an HTML report if requested.
+L8: Blank line before function definition.
+L9: Blank line (extra spacing between imports and function definition).
+L10: Defines the main() entrypoint function for the CLI; returns None explicitly for clarity.
+L11: Creates an ArgumentParser with program name "sast" and description; this object manages CLI flags and help text.
+L12: Adds subparsers to support multiple subcommands; dest="cmd" tells argparse to store the chosen subcommand name in args.cmd.
+L13: Blank line for readability.
+L14: Defines a "scan" subcommand parser and sets its help text; this is the primary CLI command.
+L15: Adds a required positional argument "path" to specify what directory to scan.
+L16: Adds a required --rules-dir option; must be provided so the engine can load YAML rules.
+L17: Adds optional --output for JSON report path; if omitted, JSON is not written.
+L18: Adds optional --html for HTML report path; if omitted, HTML is not written.
+L19: Adds --include-deprecated as a boolean flag; when present it allows deprecated rules to be included.
+L20: Adds --languages list option; restricts scan to python/javascript values, and can accept multiple values.
+L21: Adds --jobs integer option with default 4; controls parallelism in the engine.
+L22: Adds --dry-run boolean flag; when set, engine loads rules and counts files without running detectors.
+L23: Adds --ai boolean flag; when set, enables AI explanations/detector paths in the engine.
+L24: Adds --ml boolean flag; when set, enables ML confidence scoring if available.
+L25: Blank line for readability.
+L26: Parses command-line arguments from sys.argv into args.
+L27: Validates that the subcommand is "scan"; any other or missing subcommand triggers help output.
+L28: Prints CLI help text when command is not recognized or missing.
+L29: Returns early from main(), preventing further execution.
+L30: Blank line for readability.
+L31: Instantiates ScanParams with all user-provided settings; this object is passed to the core scan engine.
+L32: Sets ScanParams.path from the positional argument; this is the target directory to analyze.
+L33: Sets ScanParams.rules_dir from --rules-dir; this directory contains YAML tool definitions.
+L34: Sets ScanParams.output from --output; determines JSON output path.
+L35: Sets include_deprecated based on the flag; bool() ensures a strict boolean.
+L36: Passes languages list (or None) from --languages to the engine for filtering.
+L37: Sets jobs to integer number of worker threads.
+L38: Sets dry_run flag from CLI.
+L39: Sets ai flag from CLI.
+L40: Sets ml flag from CLI.
+L41: Closes ScanParams constructor call.
+L42: Calls scan(params) to execute the scan and returns a report dict (or dry-run stats).
+L43: Checks if HTML output path was provided.
+L44: If provided, calls write_html to generate an HTML report file.
+L45: Blank line for readability.
+L46: Comment indicates the following section prints a user-friendly summary.
+L47: If dry_run was used and the report has stats, print a short stats line for files/rules.
+L48: Prints dry-run summary using report['stats'] fields.
+L49: Else branch for non-dry-run results.
+L50: Prints number of findings from report['findings'] (default empty list).
+L51: If JSON output path was requested, print its absolute path for convenience.
+L52: Converts output path to absolute path and prints it.
+L53: If HTML output path was requested, print its absolute path for convenience.
+L54: Converts HTML output path to absolute path and prints it.
+L55: Blank line for readability.
+L56: Blank line separating function definition from module entrypoint guard.
+L57: Standard Python entrypoint guard; checks if this file is run as a script.
+L58: Calls main() only when executed directly, not when imported as a module.

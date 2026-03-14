@@ -1,0 +1,313 @@
+sast_yaml_rules/core/report.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+from __future__ import annotations
+
+import html
+import os
+from string import Template
+from typing import Any, Dict, List, Set
+
+
+def write_html(report: Dict[str, Any], output_html_path: str) -> None:
+	"""Write a minimal HTML report with filters.
+
+	Args:
+		report: Report dict produced by engine.scan
+		output_html_path: Path to write HTML
+	"""
+	findings: List[Dict[str, Any]] = report.get("findings", [])
+	title = f"SAST Report - {html.escape(report.get('path', ''))}"
+	rows: List[str] = []
+	tool_names: Set[str] = set()
+	rule_ids: Set[str] = set()
+	for f in findings:
+		tool_names.add(str(f.get("tool_name", "")))
+		rule_ids.add(str(f.get("rule_id", "")))
+		rows.append(
+			"""
+			<tr>
+				<td>{file}</td>
+				<td>{line}</td>
+				<td class="tool">{tool}</td>
+				<td class="rule">{rule}</td>
+				<td class="lang">{lang}</td>
+				<td class="type">{match_type}</td>
+				<td class="sev sev-{severity}">{severity}</td>
+				<td><pre class="code"><code>{code}</code></pre></td>
+			</tr>
+			""".format(
+				file=html.escape(f.get("file", "")),
+				line=html.escape(str(f.get("line", ""))),
+				tool=html.escape(f.get("tool_name", "")),
+				rule=html.escape(f.get("rule_id", "")),
+				lang=html.escape(f.get("language", "")),
+				match_type=html.escape(f.get("match_type", "")),
+				severity=html.escape(f.get("severity", "")),
+				code=html.escape(f.get("code_snippet", "")),
+			)
+		)
+
+	def _opts(items: List[str]) -> str:
+		return "\n".join(
+			["<option value=\"\">All</option>"]
+			+ [f"<option>{html.escape(i)}</option>" for i in sorted(set(items))]
+		)
+
+	rows_html = "\n".join(rows)
+
+	html_doc = Template(
+		"""
+<!doctype html>
+<html>
+<head>
+	<meta charset="utf-8" />
+	<title>$title</title>
+	<style>
+		body { font-family: sans-serif; }
+		table { border-collapse: collapse; width: 100%; font-size: 14px; }
+		th, td { border: 1px solid #ddd; padding: 6px; vertical-align: top; }
+		pre.code { margin: 0; white-space: pre-wrap; background: #f7f7f7; padding: 6px; border-radius: 4px; }
+		.controls label { margin-right: 16px; }
+		.sev-HIGH { color: #b00020; font-weight: bold; }
+		.sev-MEDIUM { color: #b36b00; font-weight: bold; }
+		.sev-LOW { color: #2e7d32; }
+	</style>
+    <script>
+    function filter() {
+        const lang = document.getElementById('f-lang').value;
+        const sev = document.getElementById('f-sev').value;
+        const tool = document.getElementById('f-tool').value;
+        const rule = document.getElementById('f-rule').value;
+        for (const tr of document.querySelectorAll('#tbody tr')) {
+            const rowLang = tr.querySelector('td.lang').textContent;
+            const rowSev = tr.querySelector('td.sev').textContent;
+            const rowTool = tr.querySelector('td.tool').textContent;
+            const rowRule = tr.querySelector('td.rule').textContent;
+            const okLang = !lang || rowLang === lang;
+            const okSev = !sev || rowSev === sev;
+            const okTool = !tool || rowTool === tool;
+            const okRule = !rule || rowRule === rule;
+            tr.style.display = (okLang && okSev && okTool && okRule) ? '' : 'none';
+        }
+    }
+    </script>
+</head>
+<body>
+	<h1>$title</h1>
+	<p>Findings: $findings</p>
+    <div class="controls">
+        <label>Language:
+            <select id="f-lang" onchange="filter()">
+                <option value="">All</option>
+                <option>python</option>
+                <option>javascript</option>
+            </select>
+        </label>
+        <label>Severity:
+            <select id="f-sev" onchange="filter()">
+                <option value="">All</option>
+                <option>HIGH</option>
+                <option>MEDIUM</option>
+                <option>LOW</option>
+            </select>
+        </label>
+        <label>Tool:
+            <select id="f-tool" onchange="filter()">
+                $tool_opts
+            </select>
+        </label>
+        <label>Rule ID:
+            <select id="f-rule" onchange="filter()">
+                $rule_opts
+            </select>
+        </label>
+    </div>
+	<table>
+		<thead>
+			<tr>
+				<th>File</th>
+				<th>Line</th>
+				<th>Tool</th>
+				<th>Rule</th>
+				<th>Lang</th>
+				<th>Type</th>
+				<th>Severity</th>
+				<th>Code</th>
+			</tr>
+		</thead>
+		<tbody id="tbody">
+			$rows
+		</tbody>
+	</table>
+</body>
+</html>
+"""
+	).substitute(
+		title=title,
+		findings=len(findings),
+		tool_opts=_opts(list(tool_names)),
+		rule_opts=_opts(list(rule_ids)),
+		rows=rows_html,
+	)
+
+	os.makedirs(os.path.dirname(output_html_path), exist_ok=True)
+	with open(output_html_path, "w", encoding="utf-8") as f:
+		f.write(html_doc)
+```
+
+Построчное объяснение (максимально подробно):
+L1: `from __future__ import annotations` включает отложенные аннотации типов. Это позволяет хранить типы как строки и не вычислять их сразу, что уменьшает риск циклических импортов и упрощает поддержку в больших проектах.
+L2: Пустая строка разделяет future‑импорт и обычные импорты. Это стандартная стилистика для читаемости.
+L3: `import html` подключает модуль для экранирования HTML. Он нужен, чтобы безопасно вставлять строки из отчёта в HTML‑шаблон без риска сломать разметку или внедрить вредный код.
+L4: `import os` подключает модуль работы с файловой системой. Он используется для создания директорий перед записью HTML‑файла.
+L5: `from string import Template` импортирует класс `Template` для подстановки переменных в HTML‑шаблон. Это облегчает генерацию HTML‑документа.
+L6: `from typing import Any, Dict, List, Set` импортирует типы для аннотаций. Они описывают структуру отчёта и коллекций, делая код понятнее.
+L7: Пустая строка отделяет импорты от определения функций. Это улучшает визуальную структуру файла.
+L8: Пустая строка — дополнительный отступ перед первой функцией. На выполнение кода не влияет.
+L9: `def write_html(report: Dict[str, Any], output_html_path: str) -> None:` объявляет функцию генерации HTML‑отчёта. Она принимает словарь отчёта и путь для сохранения, ничего не возвращая. Это основная функция файла.
+L10: Открывающийся докстринг описывает, что функция пишет минимальный HTML‑отчёт с фильтрами. Это краткое назначение функции.
+L11: Пустая строка внутри докстринга отделяет описание от списка аргументов. Это форматирование документации.
+L12: Метка `Args:` начинает список параметров. Это стандартный стиль документации функций.
+L13: Описание `report` объясняет, что это словарь отчёта, полученный из `engine.scan`. Это связывает функцию с остальной частью проекта.
+L14: Описание `output_html_path` объясняет, что это путь, куда записывать HTML. Это поясняет, что функция работает с файловой системой.
+L15: Закрытие докстринга. Далее начинается рабочий код функции.
+L16: `findings: List[Dict[str, Any]] = report.get("findings", [])` извлекает список находок из отчёта. Если ключа нет, используется пустой список. Это защищает от ошибок и задаёт тип явно.
+L17: `title = f"SAST Report - {html.escape(report.get('path', ''))}"` формирует заголовок HTML‑страницы. Путь проекта экранируется для безопасности и вставляется в строку.
+L18: `rows: List[str] = []` создаёт список строк‑табличных рядов. Позже сюда будут добавляться HTML‑строки для каждой находки.
+L19: `tool_names: Set[str] = set()` создаёт множество названий инструментов. Это нужно для заполнения фильтра по инструментам.
+L20: `rule_ids: Set[str] = set()` создаёт множество идентификаторов правил. Это используется для фильтра по rule ID.
+L21: `for f in findings:` начинает цикл по всем найденным уязвимостям. Каждая находка будет превращена в строку HTML‑таблицы.
+L22: `tool_names.add(str(f.get("tool_name", "")))` добавляет имя инструмента в множество. Приведение к строке гарантирует, что значения будут строками.
+L23: `rule_ids.add(str(f.get("rule_id", "")))` добавляет идентификатор правила в множество. Это аналогично предыдущей строке, но для rule ID.
+L24: `rows.append(` начинает добавление новой HTML‑строки в список `rows`. Каждая находка становится отдельной строкой таблицы.
+L25: Начало многострочного HTML‑шаблона строки таблицы. Это удобный способ писать разметку в Python‑коде.
+L26: `<tr>` открывает строку таблицы в HTML.
+L27: `<td>{file}</td>` — ячейка для имени файла. Здесь будет подставлено значение `file`.
+L28: `<td>{line}</td>` — ячейка для номера строки. Это помогает понять место проблемы.
+L29: `<td class="tool">{tool}</td>` — ячейка для имени инструмента с CSS‑классом `tool`, чтобы можно было фильтровать/стилизовать.
+L30: `<td class="rule">{rule}</td>` — ячейка для ID правила с классом `rule`. Это используется в фильтрах и CSS.
+L31: `<td class="lang">{lang}</td>` — ячейка для языка. Класс `lang` нужен для фильтрации по языку.
+L32: `<td class="type">{match_type}</td>` — ячейка для типа совпадения. Это дополнительная характеристика находки.
+L33: `<td class="sev sev-{severity}">{severity}</td>` — ячейка для серьёзности, причём добавляется CSS‑класс `sev-{severity}`, чтобы цвет/стиль зависел от уровня.
+L34: `<td><pre class="code"><code>{code}</code></pre></td>` — ячейка с кодом, оформленным в `<pre><code>` для сохранения форматирования и удобного чтения.
+L35: `</tr>` закрывает строку таблицы. Таким образом формируется полноценная HTML‑строка.
+L36: `""".format(` завершает шаблон и начинает форматирование Python, подставляя значения в плейсхолдеры `{}`.
+L37: `file=html.escape(f.get("file", "")),` извлекает путь файла и экранирует HTML‑символы. Это защищает от XSS и поломки разметки.
+L38: `line=html.escape(str(f.get("line", ""))),` извлекает номер строки, приводит к строке и экранирует. Это защищает от вставки неожиданных символов.
+L39: `tool=html.escape(f.get("tool_name", "")),` берёт имя инструмента и экранирует. Это будет показано в таблице.
+L40: `rule=html.escape(f.get("rule_id", "")),` берёт ID правила и экранирует. Это отображается и используется в фильтре.
+L41: `lang=html.escape(f.get("language", "")),` берёт язык находки и экранирует. Это поможет фильтровать по языку.
+L42: `match_type=html.escape(f.get("match_type", "")),` извлекает тип совпадения и экранирует. Это информационное поле.
+L43: `severity=html.escape(f.get("severity", "")),` извлекает серьёзность, экранирует и подставляет в текст и CSS‑класс.
+L44: `code=html.escape(f.get("code_snippet", "")),` извлекает фрагмент кода и экранирует. Это предотвращает выполнение HTML/JS из кода.
+L45: Закрывающая скобка `)` завершает `format(...)`. Теперь строка таблицы полностью сформирована.
+L46: Закрывающая скобка `)` завершает `rows.append(...)`. Строка добавлена в список.
+L47: Пустая строка отделяет цикл формирования строк от вложенной функции. Это улучшает читаемость.
+L48: `def _opts(items: List[str]) -> str:` объявляет внутреннюю функцию генерации HTML‑опций для выпадающих списков. Она принимает список строк и возвращает HTML‑строку с `<option>`.
+L49: `return "\n".join(` возвращает строку, полученную соединением списка строк через перенос строки. Это делает HTML более читаемым.
+L50: `"<option value=\"\">All</option>"` добавляет опцию «All», которая означает отсутствие фильтра.
+L51: `+ [f"<option>{html.escape(i)}</option>" for i in sorted(set(items))]` добавляет уникальные отсортированные элементы. `set` устраняет дубликаты, `sorted` делает порядок стабильным, `html.escape` защищает от XSS.
+L52: Закрывающая скобка завершает построение списка опций. Возвращаемая строка содержит «All» и уникальные значения.
+L53: Пустая строка отделяет функцию `_opts` от следующих вычислений. Это визуальный разделитель.
+L54: `rows_html = "\n".join(rows)` соединяет все строки таблицы в единую HTML‑строку. Это будет вставлено в шаблон документа.
+L55: Пустая строка отделяет подготовку строк таблицы от формирования HTML‑документа.
+L56: `html_doc = Template(` начинает создание HTML‑документа через `Template`. Это позволяет подставлять переменные `$title`, `$rows` и т.д.
+L57: Начало многострочного HTML‑шаблона. Это весь документ целиком.
+L58: `<!doctype html>` указывает браузеру, что документ соответствует HTML5.
+L59: `<html>` открывает корневой элемент HTML‑документа.
+L60: `<head>` открывает секцию заголовка документа.
+L61: `<meta charset="utf-8" />` задаёт кодировку UTF‑8, чтобы корректно отображались любые символы.
+L62: `<title>$title</title>` задаёт заголовок вкладки браузера, подставляя значение `title`.
+L63: `<style>` открывает встроенные CSS‑стили. Они задают оформление отчёта.
+L64: `body { font-family: sans-serif; }` задаёт шрифт по умолчанию для всего документа.
+L65: `table { border-collapse: collapse; width: 100%; font-size: 14px; }` делает таблицу компактной, на всю ширину и с подходящим размером текста.
+L66: `th, td { border: 1px solid #ddd; padding: 6px; vertical-align: top; }` задаёт границы ячеек, отступы и вертикальное выравнивание.
+L67: `pre.code { margin: 0; white-space: pre-wrap; background: #f7f7f7; padding: 6px; border-radius: 4px; }` оформляет блоки кода: серый фон, перенос строк, отступы и скругление.
+L68: `.controls label { margin-right: 16px; }` добавляет отступы между контролами фильтров.
+L69: `.sev-HIGH { color: #b00020; font-weight: bold; }` окрашивает «HIGH» в красный и делает жирным.
+L70: `.sev-MEDIUM { color: #b36b00; font-weight: bold; }` окрашивает «MEDIUM» в оранжевый и делает жирным.
+L71: `.sev-LOW { color: #2e7d32; }` окрашивает «LOW» в зелёный.
+L72: `</style>` закрывает секцию CSS.
+L73: `<script>` открывает блок JavaScript для фильтрации таблицы.
+L74: `function filter() {` объявляет функцию фильтрации таблицы по выбранным значениям. Она вызывается при изменении select‑элементов.
+L75: `const lang = document.getElementById('f-lang').value;` читает выбранный язык из селекта.
+L76: `const sev = document.getElementById('f-sev').value;` читает выбранную серьёзность.
+L77: `const tool = document.getElementById('f-tool').value;` читает выбранный инструмент.
+L78: `const rule = document.getElementById('f-rule').value;` читает выбранный rule ID.
+L79: `for (const tr of document.querySelectorAll('#tbody tr')) {` перебирает все строки таблицы в `tbody`.
+L80: `const rowLang = tr.querySelector('td.lang').textContent;` извлекает язык из ячейки строки.
+L81: `const rowSev = tr.querySelector('td.sev').textContent;` извлекает серьёзность.
+L82: `const rowTool = tr.querySelector('td.tool').textContent;` извлекает инструмент.
+L83: `const rowRule = tr.querySelector('td.rule').textContent;` извлекает rule ID.
+L84: `const okLang = !lang || rowLang === lang;` проверяет соответствие языка: если фильтр пустой — всё ок, иначе сравнивается.
+L85: `const okSev = !sev || rowSev === sev;` аналогичная проверка для серьёзности.
+L86: `const okTool = !tool || rowTool === tool;` аналогичная проверка для инструмента.
+L87: `const okRule = !rule || rowRule === rule;` аналогичная проверка для rule ID.
+L88: `tr.style.display = (okLang && okSev && okTool && okRule) ? '' : 'none';` показывает строку, если все условия выполнены, иначе скрывает её.
+L89: `}` закрывает цикл по строкам таблицы.
+L90: `}` закрывает функцию `filter`.
+L91: `</script>` закрывает блок JavaScript.
+L92: `</head>` закрывает секцию заголовка HTML.
+L93: `<body>` открывает тело страницы.
+L94: `<h1>$title</h1>` выводит заголовок отчёта в теле.
+L95: `<p>Findings: $findings</p>` выводит количество находок.
+L96: `<div class="controls">` открывает блок элементов управления (фильтров).
+L97: `<label>Language:` начинает блок выбора языка.
+L98: `<select id="f-lang" onchange="filter()">` создаёт выпадающий список языков и вешает обработчик `filter()`.
+L99: `<option value="">All</option>` добавляет опцию «All» для выбора всех языков.
+L100: `<option>python</option>` фиксированная опция для языка python.
+L101: `<option>javascript</option>` фиксированная опция для языка javascript.
+L102: `</select>` закрывает select языка.
+L103: `</label>` закрывает label языка.
+L104: `<label>Severity:` начинает блок выбора серьёзности.
+L105: `<select id="f-sev" onchange="filter()">` создаёт выпадающий список серьёзности с вызовом фильтра.
+L106: `<option value="">All</option>` добавляет опцию «All».
+L107: `<option>HIGH</option>` добавляет вариант «HIGH».
+L108: `<option>MEDIUM</option>` добавляет вариант «MEDIUM».
+L109: `<option>LOW</option>` добавляет вариант «LOW».
+L110: `</select>` закрывает select серьёзности.
+L111: `</label>` закрывает label серьёзности.
+L112: `<label>Tool:` начинает блок выбора инструмента.
+L113: `<select id="f-tool" onchange="filter()">` создаёт select для инструмента.
+L114: `$tool_opts` — плейсхолдер, сюда подставятся опции инструментов из Python‑кода.
+L115: `</select>` закрывает select инструмента.
+L116: `</label>` закрывает label инструмента.
+L117: `<label>Rule ID:` начинает блок выбора rule ID.
+L118: `<select id="f-rule" onchange="filter()">` создаёт select для rule ID.
+L119: `$rule_opts` — плейсхолдер, заполняется списком rule ID.
+L120: `</select>` закрывает select rule ID.
+L121: `</label>` закрывает label rule ID.
+L122: `</div>` закрывает блок контролов.
+L123: `<table>` открывает таблицу для отображения находок.
+L124: `<thead>` открывает заголовок таблицы.
+L125: `<tr>` открывает строку заголовков.
+L126: `<th>File</th>` заголовок колонки файла.
+L127: `<th>Line</th>` заголовок колонки строки.
+L128: `<th>Tool</th>` заголовок колонки инструмента.
+L129: `<th>Rule</th>` заголовок колонки правила.
+L130: `<th>Lang</th>` заголовок колонки языка.
+L131: `<th>Type</th>` заголовок колонки типа совпадения.
+L132: `<th>Severity</th>` заголовок колонки серьёзности.
+L133: `<th>Code</th>` заголовок колонки кода.
+L134: `</tr>` закрывает строку заголовков.
+L135: `</thead>` закрывает блок заголовка таблицы.
+L136: `<tbody id="tbody">` открывает тело таблицы, где будут строки находок.
+L137: `$rows` — плейсхолдер для строк таблицы, сформированных в Python.
+L138: `</tbody>` закрывает тело таблицы.
+L139: `</table>` закрывает таблицу.
+L140: `</body>` закрывает тело HTML.
+L141: `</html>` закрывает HTML‑документ.
+L142: `"""` завершает многострочный HTML‑шаблон.
+L143: `).substitute(` выполняет подстановку значений в шаблон `Template`.
+L144: `title=title,` подставляет заголовок документа.
+L145: `findings=len(findings),` подставляет число находок.
+L146: `tool_opts=_opts(list(tool_names)),` подставляет HTML‑опции для списка инструментов.
+L147: `rule_opts=_opts(list(rule_ids)),` подставляет HTML‑опции для списка rule ID.
+L148: `rows=rows_html,` подставляет строки таблицы с находками.
+L149: Закрывается вызов `substitute`, HTML‑документ полностью сформирован.
+L150: Пустая строка отделяет подготовку HTML‑документа от записи на диск.
+L151: `os.makedirs(os.path.dirname(output_html_path), exist_ok=True)` создаёт директорию для файла отчёта, если её ещё нет. `exist_ok=True` предотвращает ошибку, если папка уже существует.
+L152: `with open(output_html_path, "w", encoding="utf-8") as f:` открывает файл для записи в UTF‑8. Контекстный менеджер гарантирует закрытие файла.
+L153: `f.write(html_doc)` записывает сформированный HTML в файл. Это финальный шаг сохранения отчёта.

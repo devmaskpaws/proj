@@ -1,0 +1,79 @@
+sast_yaml_rules/ai/ollama_config.py line-by-line (очень подробно)
+
+CODE SNIPPET (full file):
+```python
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+
+class OllamaConfig:
+	"""Configuration for Ollama AI integration."""
+	
+	def __init__(
+		self,
+		base_url: Optional[str] = None,
+		model: Optional[str] = None,
+		timeout: int = 120
+	):
+		self.base_url = base_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+		self.model = model or os.environ.get("OLLAMA_MODEL", "llama2")
+		self.timeout = timeout
+		self.api_key = os.environ.get("OLLAMA_API_KEY")  # Not used but kept for compatibility
+	
+	def is_available(self) -> bool:
+		"""Check if Ollama is available."""
+		try:
+			import requests
+			response = requests.get(f"{self.base_url}/api/tags", timeout=5)
+			return response.status_code == 200
+		except Exception:
+			return False
+	
+	def get_completion_url(self) -> str:
+		"""Get the completion API URL."""
+		return f"{self.base_url}/api/generate"
+	
+	def get_chat_url(self) -> str:
+		"""Get the chat API URL."""
+		return f"{self.base_url}/api/chat"
+```
+
+POSTROCHNOE OB"YASNENIE (ochen' podrobno):
+L1: Включает отложенные аннотации (`from __future__ import annotations`), чтобы все типовые подсказки в этом модуле сохранялись как строки и не вычислялись при импорте; это снижает риск циклических импортов и уменьшает нагрузку при загрузке модуля.
+L2: Пустая строка, используется только для визуального отделения блоков; на поведение не влияет.
+L3: Импортирует модуль `os`, который нужен для доступа к переменным окружения (`os.environ`) и потенциально для других операций с ОС (в этом файле используется только env).
+L4: Импортирует `Optional` из typing, чтобы в аннотациях явно указать, что некоторые параметры могут быть `None`.
+L5: Пустая строка, отделяет блок импортов от определения класса.
+L6: Пустая строка, дополнительный визуальный отступ перед классом.
+L7: Объявляет класс `OllamaConfig`, который инкапсулирует настройки для подключения к Ollama (URL, модель, таймаут и т.д.).
+L8: Докстринг класса кратко описывает назначение: конфигурация интеграции с Ollama.
+L9: Пустая строка внутри класса для читабельности.
+L10: Начинает определение конструктора `__init__`, который инициализирует поля объекта конфигурации.
+L11: Параметр `self` — ссылка на создаваемый объект; обязателен для всех методов экземпляра.
+L12: Параметр `base_url: Optional[str] = None` означает, что можно передать строку URL; если не передано, будет `None` и возьмётся значение из окружения или дефолт.
+L13: Параметр `model: Optional[str] = None` аналогично позволяет передать имя модели Ollama; при None используется env/дефолт.
+L14: Параметр `timeout: int = 120` задаёт дефолтный таймаут (в секундах) для запросов; тип `int` гарантирует числовой таймаут.
+L15: Закрывает сигнатуру конструктора; далее начинается тело функции.
+L16: Присваивает `self.base_url` значение: если `base_url` передан и truthy — он используется; иначе берётся `OLLAMA_BASE_URL` из env; если env не задан, используется строка по умолчанию `http://localhost:11434`.
+L17: Присваивает `self.model` значение: если `model` передан и truthy — он используется; иначе берётся `OLLAMA_MODEL` из env; если env не задан, используется дефолт `"llama2"`.
+L18: Присваивает `self.timeout` напрямую из аргумента `timeout`; это явное сохранение значения в объект.
+L19: Присваивает `self.api_key` значение переменной окружения `OLLAMA_API_KEY`; комментарий указывает, что ключ сейчас не используется, но оставлен для обратной совместимости с возможными интерфейсами.
+L20: Пустая строка, отделяет методы класса.
+L21: Объявляет метод `is_available(self) -> bool`, который возвращает True/False в зависимости от доступности сервера Ollama.
+L22: Докстринг метода сообщает назначение: проверить доступность Ollama.
+L23: Начинает блок `try`, чтобы безопасно обработать любые сетевые/импортные ошибки.
+L24: Локально импортирует `requests` внутри метода, чтобы не требовать библиотеку при импорте модуля, если метод не используется.
+L25: Выполняет HTTP GET запрос к `base_url + /api/tags` с таймаутом 5 секунд; endpoint обычно возвращает список доступных моделей, и его наличие свидетельствует о доступности сервера.
+L26: Возвращает `True` если статус ответа 200 (OK), иначе `False`; сравнение `response.status_code == 200` даёт булевый результат.
+L27: Начинает блок `except Exception`, который ловит любые исключения (сетевые ошибки, таймауты, отсутствие requests и т.п.).
+L28: Возвращает `False` при любой ошибке, чтобы явно сигнализировать, что сервер недоступен.
+L29: Пустая строка между методами.
+L30: Объявляет метод `get_completion_url(self) -> str`, который возвращает URL эндпоинта генерации текста.
+L31: Докстринг поясняет: метод возвращает URL API генерации (completion) для Ollama.
+L32: Возвращает строку, собранную через f-string: `self.base_url` + `/api/generate`.
+L33: Пустая строка между методами.
+L34: Объявляет метод `get_chat_url(self) -> str`, который возвращает URL эндпоинта чата.
+L35: Докстринг поясняет: метод возвращает URL chat API.
+L36: Возвращает строку, собранную через f-string: `self.base_url` + `/api/chat`.

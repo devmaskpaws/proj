@@ -1,0 +1,931 @@
+sast_yaml_rules/core/prometheus_metrics.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+"""
+Prometheus metrics integration for SAST Scanner.
+Provides Prometheus-compatible metrics endpoint and custom metrics collection.
+"""
+
+import time
+import threading
+from typing import Dict, Any, Optional, List
+from datetime import datetime, timezone
+from dataclasses import dataclass
+from collections import defaultdict, Counter
+import json
+
+try:
+    from prometheus_client import (
+        Counter, Histogram, Gauge, Summary, Info, 
+        CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST,
+        start_http_server
+    )
+    PROMETHEUS_AVAILABLE = True
+except ImportError:
+    PROMETHEUS_AVAILABLE = False
+    # Mock classes for when prometheus_client is not available
+    class Counter:
+        def __init__(self, *args, **kwargs): pass
+        def inc(self, *args, **kwargs): pass
+        def labels(self, *args, **kwargs): return self
+    class Histogram:
+        def __init__(self, *args, **kwargs): pass
+        def observe(self, *args, **kwargs): pass
+        def labels(self, *args, **kwargs): return self
+    class Gauge:
+        def __init__(self, *args, **kwargs): pass
+        def set(self, *args, **kwargs): pass
+        def inc(self, *args, **kwargs): pass
+        def dec(self, *args, **kwargs): pass
+        def labels(self, *args, **kwargs): return self
+    class Summary:
+        def __init__(self, *args, **kwargs): pass
+        def observe(self, *args, **kwargs): pass
+        def labels(self, *args, **kwargs): return self
+    class Info:
+        def __init__(self, *args, **kwargs): pass
+        def info(self, *args, **kwargs): pass
+    class CollectorRegistry:
+        def __init__(self): pass
+    def generate_latest(registry=None): return b""
+    CONTENT_TYPE_LATEST = "text/plain"
+    def start_http_server(port): pass
+
+from .logging import get_logger, LogLevel, EventType
+
+
+@dataclass
+class MetricConfig:
+    """Configuration for a Prometheus metric."""
+    name: str
+    description: str
+    metric_type: str  # 'counter', 'gauge', 'histogram', 'summary', 'info'
+    labels: Optional[List[str]] = None
+    buckets: Optional[List[float]] = None  # For histogram
+    quantiles: Optional[List[float]] = None  # For summary
+
+
+class PrometheusMetrics:
+    """Prometheus metrics collector for SAST Scanner."""
+    
+    def __init__(self, registry: Optional[CollectorRegistry] = None):
+        self.registry = registry or CollectorRegistry()
+        self.logger = get_logger()
+        self.metrics: Dict[str, Any] = {}
+        self._lock = threading.Lock()
+        
+        # Initialize core metrics
+        self._init_core_metrics()
+        
+        # Start metrics collection thread
+        self._running = True
+        self._collection_thread = threading.Thread(target=self._collect_system_metrics, daemon=True)
+        self._collection_thread.start()
+    
+    def _init_core_metrics(self):
+        """Initialize core Prometheus metrics."""
+        
+        # Application info
+        self.metrics['app_info'] = Info('sast_scanner_info', 'SAST Scanner application information')
+        self.metrics['app_info'].info({
+            'version': '1.0.0',
+            'build_date': datetime.now(timezone.utc).isoformat(),
+            'python_version': '3.11'
+        })
+        
+        # Scan metrics
+        self.metrics['scans_total'] = Counter(
+            'sast_scans_total',
+            'Total number of scans performed',
+            ['status', 'user_role']
+        )
+        
+        self.metrics['scan_duration'] = Histogram(
+            'sast_scan_duration_seconds',
+            'Duration of scans in seconds',
+            ['status', 'scan_type'],
+            buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, float('inf')]
+        )
+        
+        self.metrics['scan_files_processed'] = Histogram(
+            'sast_scan_files_processed',
+            'Number of files processed per scan',
+            ['scan_type'],
+            buckets=[1, 5, 10, 25, 50, 100, 250, 500, 1000, float('inf')]
+        )
+        
+        self.metrics['scan_findings_total'] = Counter(
+            'sast_scan_findings_total',
+            'Total number of security findings',
+            ['severity', 'rule_type']
+        )
+        
+        # User activity metrics
+        self.metrics['user_logins_total'] = Counter(
+            'sast_user_logins_total',
+            'Total number of user logins',
+            ['status']
+        )
+        
+        self.metrics['active_users'] = Gauge(
+            'sast_active_users',
+            'Number of currently active users'
+        )
+        
+        # API metrics
+        self.metrics['api_requests_total'] = Counter(
+            'sast_api_requests_total',
+            'Total number of API requests',
+            ['method', 'endpoint', 'status_code']
+        )
+        
+        self.metrics['api_request_duration'] = Histogram(
+            'sast_api_request_duration_seconds',
+            'Duration of API requests in seconds',
+            ['method', 'endpoint'],
+            buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, float('inf')]
+        )
+        
+        # System metrics
+        self.metrics['system_cpu_usage'] = Gauge(
+            'sast_system_cpu_usage_percent',
+            'System CPU usage percentage'
+        )
+        
+        self.metrics['system_memory_usage'] = Gauge(
+            'sast_system_memory_usage_percent',
+            'System memory usage percentage'
+        )
+        
+        self.metrics['system_memory_available'] = Gauge(
+            'sast_system_memory_available_bytes',
+            'Available system memory in bytes'
+        )
+        
+        self.metrics['system_disk_usage'] = Gauge(
+            'sast_system_disk_usage_percent',
+            'System disk usage percentage'
+        )
+        
+        self.metrics['system_disk_free'] = Gauge(
+            'sast_system_disk_free_bytes',
+            'Free disk space in bytes'
+        )
+        
+        # Process metrics
+        self.metrics['process_cpu_usage'] = Gauge(
+            'sast_process_cpu_usage_percent',
+            'Process CPU usage percentage'
+        )
+        
+        self.metrics['process_memory_usage'] = Gauge(
+            'sast_process_memory_usage_bytes',
+            'Process memory usage in bytes'
+        )
+        
+        self.metrics['process_threads'] = Gauge(
+            'sast_process_threads',
+            'Number of process threads'
+        )
+        
+        # Real-time scanner metrics
+        self.metrics['realtime_files_watched'] = Gauge(
+            'sast_realtime_files_watched',
+            'Number of files being watched by real-time scanner'
+        )
+        
+        self.metrics['realtime_file_changes_total'] = Counter(
+            'sast_realtime_file_changes_total',
+            'Total number of file changes detected',
+            ['change_type']
+        )
+        
+        self.metrics['realtime_scans_triggered'] = Counter(
+            'sast_realtime_scans_triggered_total',
+            'Total number of scans triggered by file changes'
+        )
+        
+        # Webhook metrics
+        self.metrics['webhook_requests_total'] = Counter(
+            'sast_webhook_requests_total',
+            'Total number of webhook requests sent',
+            ['webhook_id', 'status']
+        )
+        
+        self.metrics['webhook_request_duration'] = Histogram(
+            'sast_webhook_request_duration_seconds',
+            'Duration of webhook requests in seconds',
+            ['webhook_id'],
+            buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, float('inf')]
+        )
+        
+        # Error metrics
+        self.metrics['errors_total'] = Counter(
+            'sast_errors_total',
+            'Total number of errors',
+            ['error_type', 'severity']
+        )
+        
+        # Performance metrics
+        self.metrics['ai_requests_total'] = Counter(
+            'sast_ai_requests_total',
+            'Total number of AI requests',
+            ['model', 'status']
+        )
+        
+        self.metrics['ai_request_duration'] = Histogram(
+            'sast_ai_request_duration_seconds',
+            'Duration of AI requests in seconds',
+            ['model'],
+            buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, float('inf')]
+        )
+        
+        # Cache metrics
+        self.metrics['cache_hits_total'] = Counter(
+            'sast_cache_hits_total',
+            'Total number of cache hits',
+            ['cache_type']
+        )
+        
+        self.metrics['cache_misses_total'] = Counter(
+            'sast_cache_misses_total',
+            'Total number of cache misses',
+            ['cache_type']
+        )
+        
+        self.metrics['cache_size'] = Gauge(
+            'sast_cache_size_items',
+            'Number of items in cache',
+            ['cache_type']
+        )
+    
+    def _collect_system_metrics(self):
+        """Background thread to collect system metrics."""
+        import psutil
+        
+        while self._running:
+            try:
+                # System metrics
+                cpu_percent = psutil.cpu_percent(interval=1)
+                memory = psutil.virtual_memory()
+                disk = psutil.disk_usage('/')
+                process = psutil.Process()
+                
+                # Update system metrics
+                self.metrics['system_cpu_usage'].set(cpu_percent)
+                self.metrics['system_memory_usage'].set(memory.percent)
+                self.metrics['system_memory_available'].set(memory.available)
+                self.metrics['system_disk_usage'].set((disk.used / disk.total) * 100)
+                self.metrics['system_disk_free'].set(disk.free)
+                
+                # Process metrics
+                self.metrics['process_cpu_usage'].set(process.cpu_percent())
+                self.metrics['process_memory_usage'].set(process.memory_info().rss)
+                self.metrics['process_threads'].set(process.num_threads())
+                
+                time.sleep(10)  # Collect every 10 seconds
+                
+            except Exception as e:
+                self.logger.log_event(
+                    LogLevel.ERROR,
+                    EventType.SYSTEM_ERROR,
+                    f"Error collecting system metrics: {str(e)}",
+                    error_code="PROMETHEUS_METRICS_ERROR"
+                )
+                time.sleep(30)  # Wait longer on error
+    
+    def record_scan_start(self, scan_id: str, user_role: str, scan_type: str = "manual"):
+        """Record scan start event."""
+        with self._lock:
+            self.metrics['scans_total'].labels(status='started', user_role=user_role).inc()
+    
+    def record_scan_complete(self, scan_id: str, duration: float, files_processed: int, 
+                           findings_count: int, user_role: str, scan_type: str = "manual"):
+        """Record scan completion event."""
+        with self._lock:
+            self.metrics['scans_total'].labels(status='completed', user_role=user_role).inc()
+            self.metrics['scan_duration'].labels(status='completed', scan_type=scan_type).observe(duration)
+            self.metrics['scan_files_processed'].labels(scan_type=scan_type).observe(files_processed)
+    
+    def record_scan_error(self, scan_id: str, user_role: str, scan_type: str = "manual"):
+        """Record scan error event."""
+        with self._lock:
+            self.metrics['scans_total'].labels(status='failed', user_role=user_role).inc()
+    
+    def record_finding(self, severity: str, rule_type: str):
+        """Record security finding."""
+        with self._lock:
+            self.metrics['scan_findings_total'].labels(severity=severity, rule_type=rule_type).inc()
+    
+    def record_user_login(self, status: str):
+        """Record user login event."""
+        with self._lock:
+            self.metrics['user_logins_total'].labels(status=status).inc()
+    
+    def set_active_users(self, count: int):
+        """Set active users count."""
+        with self._lock:
+            self.metrics['active_users'].set(count)
+    
+    def record_api_request(self, method: str, endpoint: str, status_code: int, duration: float):
+        """Record API request."""
+        with self._lock:
+            self.metrics['api_requests_total'].labels(
+                method=method, 
+                endpoint=endpoint, 
+                status_code=str(status_code)
+            ).inc()
+            self.metrics['api_request_duration'].labels(
+                method=method, 
+                endpoint=endpoint
+            ).observe(duration)
+    
+    def record_realtime_file_change(self, change_type: str):
+        """Record real-time file change."""
+        with self._lock:
+            self.metrics['realtime_file_changes_total'].labels(change_type=change_type).inc()
+    
+    def record_realtime_scan_triggered(self):
+        """Record real-time scan triggered."""
+        with self._lock:
+            self.metrics['realtime_scans_triggered'].inc()
+    
+    def set_realtime_files_watched(self, count: int):
+        """Set number of files being watched."""
+        with self._lock:
+            self.metrics['realtime_files_watched'].set(count)
+    
+    def record_webhook_request(self, webhook_id: str, status: str, duration: float):
+        """Record webhook request."""
+        with self._lock:
+            self.metrics['webhook_requests_total'].labels(
+                webhook_id=webhook_id, 
+                status=status
+            ).inc()
+            self.metrics['webhook_request_duration'].labels(
+                webhook_id=webhook_id
+            ).observe(duration)
+    
+    def record_error(self, error_type: str, severity: str):
+        """Record error event."""
+        with self._lock:
+            self.metrics['errors_total'].labels(error_type=error_type, severity=severity).inc()
+    
+    def record_ai_request(self, model: str, status: str, duration: float):
+        """Record AI request."""
+        with self._lock:
+            self.metrics['ai_requests_total'].labels(model=model, status=status).inc()
+            self.metrics['ai_request_duration'].labels(model=model).observe(duration)
+    
+    def record_cache_hit(self, cache_type: str):
+        """Record cache hit."""
+        with self._lock:
+            self.metrics['cache_hits_total'].labels(cache_type=cache_type).inc()
+    
+    def record_cache_miss(self, cache_type: str):
+        """Record cache miss."""
+        with self._lock:
+            self.metrics['cache_misses_total'].labels(cache_type=cache_type).inc()
+    
+    def set_cache_size(self, cache_type: str, size: int):
+        """Set cache size."""
+        with self._lock:
+            self.metrics['cache_size'].labels(cache_type=cache_type).set(size)
+    
+    def get_metrics(self) -> bytes:
+        """Get Prometheus metrics in text format."""
+        return generate_latest(self.registry)
+    
+    def get_metrics_json(self) -> Dict[str, Any]:
+        """Get metrics in JSON format for API."""
+        metrics_data = {}
+        
+        with self._lock:
+            for name, metric in self.metrics.items():
+                try:
+                    # This is a simplified JSON representation
+                    # In a real implementation, you'd parse the Prometheus text format
+                    metrics_data[name] = {
+                        'name': name,
+                        'type': type(metric).__name__,
+                        'description': getattr(metric, '_name', ''),
+                    }
+                except Exception as e:
+                    self.logger.log_event(
+                        LogLevel.ERROR,
+                        EventType.SYSTEM_ERROR,
+                        f"Error getting metric {name}: {str(e)}",
+                        error_code="METRIC_EXPORT_ERROR"
+                    )
+        
+        return metrics_data
+    
+    def start_metrics_server(self, port: int = 9090):
+        """Start Prometheus metrics server."""
+        if not PROMETHEUS_AVAILABLE:
+            self.logger.log_event(
+                LogLevel.WARNING,
+                EventType.SYSTEM_ERROR,
+                "Prometheus client not available, metrics server not started",
+                error_code="PROMETHEUS_UNAVAILABLE"
+            )
+            return False
+        
+        try:
+            start_http_server(port, registry=self.registry)
+            self.logger.log_event(
+                LogLevel.INFO,
+                EventType.SYSTEM_STARTUP,
+                f"Prometheus metrics server started on port {port}",
+                metadata={'port': port}
+            )
+            return True
+        except Exception as e:
+            self.logger.log_event(
+                LogLevel.ERROR,
+                EventType.SYSTEM_ERROR,
+                f"Failed to start metrics server: {str(e)}",
+                error_code="METRICS_SERVER_ERROR"
+            )
+            return False
+    
+    def stop(self):
+        """Stop the metrics collector."""
+        self._running = False
+        if self._collection_thread.is_alive():
+            self._collection_thread.join(timeout=5)
+
+
+# Global instance
+prometheus_metrics = PrometheusMetrics()
+
+
+def get_prometheus_metrics() -> PrometheusMetrics:
+    """Get the global Prometheus metrics instance."""
+    return prometheus_metrics
+```
+
+Построчное объяснение (максимально подробно):
+L1: Начало многострочного докстринга модуля. Он описывает назначение всего файла и будет доступен через `__doc__`.
+L2: Вторая строка докстринга поясняет, что модуль интегрирует Prometheus‑метрики для SAST‑сканера. Это задаёт общий контекст.
+L3: Третья строка уточняет, что здесь есть endpoint для Prometheus и сбор пользовательских метрик. Это объясняет функциональную роль файла.
+L4: Закрытие докстринга тройными кавычками, завершает описание модуля.
+L5: Пустая строка отделяет докстринг от импортов для читаемости.
+L6: `import time` подключает модуль времени. Он используется для задержек в фоновом сборе метрик и измерений.
+L7: `import threading` подключает модуль потоков. Он нужен, чтобы собирать системные метрики в отдельном фоне.
+L8: `from typing import Dict, Any, Optional, List` импортирует типы для аннотаций. Это делает интерфейсы классов и функций явными.
+L9: `from datetime import datetime, timezone` импортирует время и часовой пояс UTC. Это используется для метки времени сборки/версии.
+L10: `from dataclasses import dataclass` подключает декоратор `@dataclass` для простого описания конфигураций метрик.
+L11: `from collections import defaultdict, Counter` импортирует контейнеры. В этом файле `Counter` из `collections` потенциально используется для внутренних подсчётов, но тут он затеняется классом Prometheus позже.
+L12: `import json` подключает JSON‑модуль. В текущем коде он не используется напрямую, но может быть заделом для экспорта метрик.
+L13: Пустая строка разделяет импорты от блока try/except.
+L14: `try:` начинает блок попытки импортировать Prometheus‑клиент. Это позволяет модулю работать даже если библиотека не установлена.
+L15: Начало импорта из `prometheus_client` — основная библиотека метрик.
+L16: В этой строке перечисляются классы метрик `Counter, Histogram, Gauge, Summary, Info` и импортируются в текущий модуль.
+L17: Здесь импортируются служебные элементы: `CollectorRegistry`, `generate_latest`, `CONTENT_TYPE_LATEST`.
+L18: Импорт `start_http_server` — функция запуска HTTP‑сервера для отдачи метрик.
+L19: Закрывающая скобка завершает список импортов.
+L20: `PROMETHEUS_AVAILABLE = True` фиксирует, что библиотека доступна. Это флаг для условной логики ниже.
+L21: `except ImportError:` ловит ошибку импорта, если `prometheus_client` не установлен. Это позволяет безопасно продолжить работу.
+L22: `PROMETHEUS_AVAILABLE = False` отмечает, что Prometheus‑клиент недоступен. Это будет использоваться для предупреждений и заглушек.
+L23: Комментарий поясняет, что дальше определяются заглушки классов, чтобы код не падал без Prometheus.
+L24: `class Counter:` объявляет заглушку класса Counter, имитирующую интерфейс Prometheus‑Counter.
+L25: `def __init__(self, *args, **kwargs): pass` делает конструктор «пустым», чтобы объект можно было создать.
+L26: `def inc(self, *args, **kwargs): pass` заглушка метода увеличения счётчика. Ничего не делает.
+L27: `def labels(self, *args, **kwargs): return self` возвращает сам объект, чтобы цепочки `.labels(...).inc()` работали без ошибок.
+L28: `class Histogram:` объявляет заглушку гистограммы.
+L29: `def __init__(self, *args, **kwargs): pass` пустой конструктор для Histogram.
+L30: `def observe(self, *args, **kwargs): pass` заглушка для записи значения в гистограмму.
+L31: `def labels(self, *args, **kwargs): return self` возвращает себя для совместимости с API Prometheus.
+L32: `class Gauge:` объявляет заглушку для Gauge.
+L33: `def __init__(self, *args, **kwargs): pass` пустой конструктор.
+L34: `def set(self, *args, **kwargs): pass` заглушка установки значения Gauge.
+L35: `def inc(self, *args, **kwargs): pass` заглушка увеличения Gauge.
+L36: `def dec(self, *args, **kwargs): pass` заглушка уменьшения Gauge.
+L37: `def labels(self, *args, **kwargs): return self` возвращает себя для цепочек вызовов.
+L38: `class Summary:` объявляет заглушку Summary.
+L39: `def __init__(self, *args, **kwargs): pass` пустой конструктор Summary.
+L40: `def observe(self, *args, **kwargs): pass` заглушка записи значения в Summary.
+L41: `def labels(self, *args, **kwargs): return self` возвращает себя для цепочек вызовов.
+L42: `class Info:` объявляет заглушку Info.
+L43: `def __init__(self, *args, **kwargs): pass` пустой конструктор Info.
+L44: `def info(self, *args, **kwargs): pass` заглушка установки инфо‑поля.
+L45: `class CollectorRegistry:` объявляет заглушку реестра метрик.
+L46: `def __init__(self): pass` пустой конструктор реестра.
+L47: `def generate_latest(registry=None): return b""` заглушка генерации метрик — возвращает пустые байты.
+L48: `CONTENT_TYPE_LATEST = "text/plain"` задаёт текстовый тип контента по умолчанию для заглушек.
+L49: `def start_http_server(port): pass` заглушка запуска HTTP‑сервера метрик.
+L50: Пустая строка отделяет блок заглушек от внутренних импортов проекта.
+L51: `from .logging import get_logger, LogLevel, EventType` импортирует логгер и перечисления. Они используются для записи событий и ошибок.
+L52: Пустая строка отделяет импорт от определения dataclass.
+L53: Пустая строка разделяет импорт и объявление dataclass. Это визуальный разделитель.
+L54: `@dataclass` — декоратор, который автоматически генерирует `__init__`, `__repr__`, сравнение и другие методы для класса конфигурации.
+L55: `class MetricConfig:` объявляет класс конфигурации метрики Prometheus. Он описывает параметры метрики в структурированном виде.
+L56: Докстринг класса поясняет, что это конфигурация метрики. Это облегчает понимание назначения класса.
+L57: `name: str` — поле имени метрики. Это строка, которая будет использоваться в Prometheus.
+L58: `description: str` — текстовое описание метрики. Оно обычно отображается в Prometheus вместе с метрикой.
+L59: `metric_type: str` — тип метрики (counter/gauge/histogram/summary/info). Комментарий в строке перечисляет допустимые типы.
+L60: `labels: Optional[List[str]] = None` — список меток (labels), которые принимает метрика. Может быть `None`, если метрика без меток.
+L61: `buckets: Optional[List[float]] = None` — список порогов (bucket) для гистограмм. Используется только для histogram.
+L62: `quantiles: Optional[List[float]] = None` — список квантилей для summary. Это дополнительные настройки.
+L63: Пустая строка отделяет dataclass от следующего класса.
+L64: Пустая строка — дополнительный визуальный разрыв перед классом PrometheusMetrics.
+L65: `class PrometheusMetrics:` объявляет основной класс для сбора и выдачи метрик.
+L66: Докстринг класса поясняет, что это коллектор метрик для SAST‑сканера.
+L67: Пустая строка отделяет докстринг от методов класса.
+L68: `def __init__(self, registry: Optional[CollectorRegistry] = None):` объявляет конструктор. Он может принять внешний реестр Prometheus или создать новый.
+L69: `self.registry = registry or CollectorRegistry()` сохраняет реестр: если передан `registry`, используется он, иначе создаётся новый.
+L70: `self.logger = get_logger()` получает экземпляр логгера для записи событий и ошибок.
+L71: `self.metrics: Dict[str, Any] = {}` создаёт словарь, где по имени будут храниться объекты метрик.
+L72: `self._lock = threading.Lock()` создаёт lock для потокобезопасного доступа к метрикам.
+L73: Пустая строка отделяет инициализацию полей от создания метрик.
+L74: Комментарий обозначает инициализацию основных метрик.
+L75: `self._init_core_metrics()` вызывает метод, который создаёт все базовые метрики.
+L76: Пустая строка отделяет инициализацию метрик от запуска фонового потока.
+L77: Комментарий поясняет, что дальше запускается поток сбора системных метрик.
+L78: `self._running = True` флаг, контролирующий цикл фонового сбора метрик.
+L79: `self._collection_thread = threading.Thread(...)` создаёт поток, который будет выполнять `_collect_system_metrics` как daemon.
+L80: `self._collection_thread.start()` запускает поток сборки метрик.
+L81: Пустая строка отделяет конструктор от следующего метода.
+L82: `def _init_core_metrics(self):` объявляет метод инициализации метрик.
+L83: Докстринг объясняет, что метод создаёт базовые Prometheus‑метрики.
+L84: Пустая строка внутри метода для визуального разделения блоков.
+L85: Комментарий «Application info» обозначает блок метрики информации о приложении.
+L86: `self.metrics['app_info'] = Info(...)` создаёт метрику Info с именем и описанием приложения.
+L87: `self.metrics['app_info'].info({` задаёт значения полей Info‑метрики.
+L88: `'version': '1.0.0',` фиксирует версию приложения в метрике.
+L89: `'build_date': datetime.now(timezone.utc).isoformat(),` добавляет дату сборки/запуска в формате ISO и UTC.
+L90: `'python_version': '3.11'` фиксирует версию Python, используемую приложением.
+L91: `})` закрывает словарь Info‑метрики.
+L92: Пустая строка отделяет блок app_info от метрик сканирования.
+L93: Комментарий «Scan metrics» обозначает блок метрик сканирования.
+L94: `self.metrics['scans_total'] = Counter(` создаёт счётчик сканов.
+L95: `'sast_scans_total',` имя метрики для Prometheus.
+L96: `'Total number of scans performed',` описание метрики.
+L97: `['status', 'user_role']` список labels: статус скана и роль пользователя.
+L98: `)` завершает создание метрики `scans_total`.
+L99: Пустая строка отделяет следующий блок.
+L100: `self.metrics['scan_duration'] = Histogram(` создаёт гистограмму длительности сканов.
+L101: `'sast_scan_duration_seconds',` имя метрики.
+L102: `'Duration of scans in seconds',` описание метрики.
+L103: `['status', 'scan_type'],` labels для статуса и типа скана.
+L104: `buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, float('inf')]` задаёт интервалы длительности для гистограммы.
+L105: `)` завершает создание `scan_duration`.
+L106: Пустая строка отделяет следующий блок гистограммы.
+L107: `self.metrics['scan_files_processed'] = Histogram(` создаёт гистограмму количества обработанных файлов.
+L108: `'sast_scan_files_processed',` имя метрики.
+L109: `'Number of files processed per scan',` описание метрики.
+L110: `['scan_type'],` метка типа скана.
+L111: `buckets=[1, 5, 10, 25, 50, 100, 250, 500, 1000, float('inf')]` пороги количества файлов.
+L112: `)` завершает создание `scan_files_processed`.
+L113: Пустая строка отделяет следующий блок.
+L114: `self.metrics['scan_findings_total'] = Counter(` создаёт счётчик найденных уязвимостей.
+L115: `'sast_scan_findings_total',` имя метрики.
+L116: `'Total number of security findings',` описание метрики.
+L117: `['severity', 'rule_type']` метки: серьёзность и тип правила.
+L118: `)` завершает создание `scan_findings_total`.
+L119: Пустая строка отделяет блок метрик пользователя.
+L120: Комментарий «User activity metrics» обозначает метрики активности пользователей.
+L121: `self.metrics['user_logins_total'] = Counter(` создаёт счётчик логинов пользователей.
+L122: `'sast_user_logins_total',` имя метрики.
+L123: `'Total number of user logins',` описание метрики.
+L124: `['status']` метка статуса (успешно/ошибка).
+L125: `)` завершает создание `user_logins_total`.
+L126: Пустая строка отделяет следующий блок.
+L127: `self.metrics['active_users'] = Gauge(` создаёт gauge для числа активных пользователей.
+L128: `'sast_active_users',` имя метрики.
+L129: `'Number of currently active users'` описание метрики.
+L130: `)` завершает создание `active_users`.
+L131: Пустая строка отделяет блок метрик API.
+L132: Комментарий «API metrics» обозначает метрики API.
+L133: `self.metrics['api_requests_total'] = Counter(` создаёт счётчик API‑запросов.
+L134: `'sast_api_requests_total',` имя метрики.
+L135: `'Total number of API requests',` описание метрики.
+L136: `['method', 'endpoint', 'status_code']` метки: метод, эндпоинт, статус.
+L137: `)` завершает создание `api_requests_total`.
+L138: Пустая строка отделяет гистограмму API.
+L139: `self.metrics['api_request_duration'] = Histogram(` создаёт гистограмму длительности API‑запросов.
+L140: `'sast_api_request_duration_seconds',` имя метрики.
+L141: `'Duration of API requests in seconds',` описание.
+L142: `['method', 'endpoint'],` метки метода и эндпоинта.
+L143: `buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, float('inf')]` пороги времени ответа.
+L144: `)` завершает создание `api_request_duration`.
+L145: Пустая строка отделяет блок API‑метрик от системных метрик.
+L146: Комментарий «System metrics» обозначает блок метрик системы.
+L147: `self.metrics['system_cpu_usage'] = Gauge(` создаёт gauge для процента загрузки CPU.
+L148: `'sast_system_cpu_usage_percent',` имя метрики CPU.
+L149: `'System CPU usage percentage'` описание метрики.
+L150: `)` завершает создание `system_cpu_usage`.
+L151: Пустая строка отделяет следующую метрику памяти.
+L152: `self.metrics['system_memory_usage'] = Gauge(` создаёт gauge для процента используемой памяти.
+L153: `'sast_system_memory_usage_percent',` имя метрики памяти.
+L154: `'System memory usage percentage'` описание.
+L155: `)` завершает создание `system_memory_usage`.
+L156: Пустая строка отделяет следующую метрику доступной памяти.
+L157: `self.metrics['system_memory_available'] = Gauge(` создаёт gauge для доступной памяти в байтах.
+L158: `'sast_system_memory_available_bytes',` имя метрики.
+L159: `'Available system memory in bytes'` описание.
+L160: `)` завершает создание `system_memory_available`.
+L161: Пустая строка отделяет следующую метрику диска.
+L162: `self.metrics['system_disk_usage'] = Gauge(` создаёт gauge для процента использования диска.
+L163: `'sast_system_disk_usage_percent',` имя метрики.
+L164: `'System disk usage percentage'` описание.
+L165: `)` завершает создание `system_disk_usage`.
+L166: Пустая строка отделяет следующую метрику свободного места.
+L167: `self.metrics['system_disk_free'] = Gauge(` создаёт gauge свободного места на диске.
+L168: `'sast_system_disk_free_bytes',` имя метрики.
+L169: `'Free disk space in bytes'` описание.
+L170: `)` завершает создание `system_disk_free`.
+L171: Пустая строка отделяет блок системных метрик от процессных.
+L172: Комментарий «Process metrics» обозначает метрики текущего процесса.
+L173: `self.metrics['process_cpu_usage'] = Gauge(` создаёт gauge загрузки CPU самим процессом.
+L174: `'sast_process_cpu_usage_percent',` имя метрики.
+L175: `'Process CPU usage percentage'` описание.
+L176: `)` завершает создание `process_cpu_usage`.
+L177: Пустая строка отделяет метрику памяти процесса.
+L178: `self.metrics['process_memory_usage'] = Gauge(` создаёт gauge использования памяти процессом.
+L179: `'sast_process_memory_usage_bytes',` имя метрики.
+L180: `'Process memory usage in bytes'` описание.
+L181: `)` завершает создание `process_memory_usage`.
+L182: Пустая строка отделяет метрику потоков.
+L183: `self.metrics['process_threads'] = Gauge(` создаёт gauge количества потоков процесса.
+L184: `'sast_process_threads',` имя метрики.
+L185: `'Number of process threads'` описание.
+L186: `)` завершает создание `process_threads`.
+L187: Пустая строка отделяет блок реального времени.
+L188: Комментарий «Real-time scanner metrics» обозначает метрики realtime‑сканера.
+L189: `self.metrics['realtime_files_watched'] = Gauge(` создаёт gauge количества отслеживаемых файлов.
+L190: `'sast_realtime_files_watched',` имя метрики.
+L191: `'Number of files being watched by real-time scanner'` описание.
+L192: `)` завершает создание `realtime_files_watched`.
+L193: Пустая строка отделяет счётчик изменений файлов.
+L194: `self.metrics['realtime_file_changes_total'] = Counter(` создаёт счётчик изменений файлов.
+L195: `'sast_realtime_file_changes_total',` имя метрики.
+L196: `'Total number of file changes detected',` описание.
+L197: `['change_type']` метка типа изменения (создание/изменение/удаление).
+L198: `)` завершает создание `realtime_file_changes_total`.
+L199: Пустая строка отделяет следующий счётчик.
+L200: `self.metrics['realtime_scans_triggered'] = Counter(` создаёт счётчик сканов, запущенных из‑за изменений.
+L201: `'sast_realtime_scans_triggered_total',` имя метрики.
+L202: `'Total number of scans triggered by file changes'` описание.
+L203: `)` завершает создание `realtime_scans_triggered`.
+L204: Пустая строка отделяет блок webhook‑метрик.
+L205: Комментарий «Webhook metrics» обозначает метрики вебхуков.
+L206: `self.metrics['webhook_requests_total'] = Counter(` создаёт счётчик webhook‑запросов.
+L207: `'sast_webhook_requests_total',` имя метрики.
+L208: `'Total number of webhook requests sent',` описание.
+L209: `['webhook_id', 'status']` метки: идентификатор webhook и статус запроса.
+L210: `)` завершает создание `webhook_requests_total`.
+L211: Пустая строка отделяет гистограмму webhook‑длительности.
+L212: `self.metrics['webhook_request_duration'] = Histogram(` создаёт гистограмму длительности webhook‑запросов.
+L213: `'sast_webhook_request_duration_seconds',` имя метрики.
+L214: `'Duration of webhook requests in seconds',` описание.
+L215: `['webhook_id'],` метка идентификатора webhook.
+L216: `buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, float('inf')]` пороги длительностей.
+L217: `)` завершает создание `webhook_request_duration`.
+L218: Пустая строка отделяет блок ошибок.
+L219: Комментарий «Error metrics» обозначает метрики ошибок.
+L220: `self.metrics['errors_total'] = Counter(` создаёт счётчик ошибок.
+L221: `'sast_errors_total',` имя метрики.
+L222: `'Total number of errors',` описание.
+L223: `['error_type', 'severity']` метки: тип ошибки и серьёзность.
+L224: `)` завершает создание `errors_total`.
+L225: Пустая строка отделяет блок производительности.
+L226: Комментарий «Performance metrics» обозначает метрики AI‑запросов.
+L227: `self.metrics['ai_requests_total'] = Counter(` создаёт счётчик запросов к AI.
+L228: `'sast_ai_requests_total',` имя метрики.
+L229: `'Total number of AI requests',` описание.
+L230: `['model', 'status']` метки модели и статуса.
+L231: `)` завершает создание `ai_requests_total`.
+L232: Пустая строка отделяет гистограмму AI.
+L233: `self.metrics['ai_request_duration'] = Histogram(` создаёт гистограмму длительности AI‑запросов.
+L234: `'sast_ai_request_duration_seconds',` имя метрики.
+L235: `'Duration of AI requests in seconds',` описание.
+L236: `['model'],` метка модели.
+L237: `buckets=[0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, float('inf')]` пороги длительности AI‑вызовов.
+L238: `)` завершает создание `ai_request_duration`.
+L239: Пустая строка отделяет блок кэш‑метрик.
+L240: Комментарий «Cache metrics» обозначает метрики кеша.
+L241: `self.metrics['cache_hits_total'] = Counter(` создаёт счётчик попаданий в кеш.
+L242: `'sast_cache_hits_total',` имя метрики.
+L243: `'Total number of cache hits',` описание.
+L244: `['cache_type']` метка типа кеша.
+L245: `)` завершает создание `cache_hits_total`.
+L246: Пустая строка отделяет метрику промахов.
+L247: `self.metrics['cache_misses_total'] = Counter(` создаёт счётчик промахов кеша.
+L248: `'sast_cache_misses_total',` имя метрики.
+L249: `'Total number of cache misses',` описание.
+L250: `['cache_type']` метка типа кеша.
+L251: `)` завершает создание `cache_misses_total`.
+L252: Пустая строка отделяет метрику размера кеша.
+L253: `self.metrics['cache_size'] = Gauge(` создаёт gauge количества элементов в кеше.
+L254: `'sast_cache_size_items',` имя метрики.
+L255: `'Number of items in cache',` описание.
+L256: `['cache_type']` метка типа кеша.
+L257: `)` завершает создание `cache_size`.
+L258: Пустая строка отделяет завершение инициализации от следующего метода.
+L259: `def _collect_system_metrics(self):` объявляет метод фонового сбора системных метрик.
+L260: Докстринг поясняет, что это фоновый поток, собирающий системные метрики.
+L261: `import psutil` — локальный импорт библиотеки `psutil` для получения информации о системе и процессе.
+L262: Пустая строка отделяет импорт от цикла.
+L263: `while self._running:` запускает бесконечный цикл, пока флаг `_running` истинный.
+L264: `try:` начинает блок, где собираются метрики, чтобы перехватывать ошибки.
+L265: Комментарий «System metrics» обозначает следующий блок вычислений.
+L266: `cpu_percent = psutil.cpu_percent(interval=1)` получает процент загрузки CPU, измеряя в течение 1 секунды.
+L267: `memory = psutil.virtual_memory()` получает объект с данными о памяти системы.
+L268: `disk = psutil.disk_usage('/')` получает статистику использования корневого диска.
+L269: `process = psutil.Process()` создаёт объект процесса текущего приложения.
+L270: Пустая строка отделяет сбор данных от их записи в метрики.
+L271: Комментарий «Update system metrics» обозначает обновление метрик.
+L272: `self.metrics['system_cpu_usage'].set(cpu_percent)` записывает загрузку CPU в метрику.
+L273: `self.metrics['system_memory_usage'].set(memory.percent)` записывает процент использования памяти.
+L274: `self.metrics['system_memory_available'].set(memory.available)` записывает доступную память в байтах.
+L275: `self.metrics['system_disk_usage'].set((disk.used / disk.total) * 100)` вычисляет процент использования диска и записывает его.
+L276: `self.metrics['system_disk_free'].set(disk.free)` записывает количество свободного места.
+L277: Пустая строка отделяет системные метрики от процессных.
+L278: Комментарий «Process metrics» обозначает метрики процесса.
+L279: `self.metrics['process_cpu_usage'].set(process.cpu_percent())` записывает загрузку CPU самим процессом.
+L280: `self.metrics['process_memory_usage'].set(process.memory_info().rss)` записывает RSS‑память процесса.
+L281: `self.metrics['process_threads'].set(process.num_threads())` записывает количество потоков процесса.
+L282: Пустая строка отделяет запись метрик от задержки.
+L283: `time.sleep(10)  # Collect every 10 seconds` приостанавливает поток на 10 секунд, задавая период сбора.
+L284: Пустая строка завершает нормальный путь цикла.
+L285: `except Exception as e:` ловит любые ошибки во время сбора метрик.
+L286: `self.logger.log_event(` начинает логирование ошибки.
+L287: `LogLevel.ERROR,` уровень логирования ошибки.
+L288: `EventType.SYSTEM_ERROR,` тип события — системная ошибка.
+L289: `f"Error collecting system metrics: {str(e)}",` текст сообщения с ошибкой.
+L290: `error_code="PROMETHEUS_METRICS_ERROR"` задаёт код ошибки для логов.
+L291: `)` завершает вызов логирования.
+L292: `time.sleep(30)  # Wait longer on error` задержка на 30 секунд после ошибки, чтобы не спамить лог.
+L293: Пустая строка отделяет метод сбора от публичных методов.
+L294: `def record_scan_start(self, scan_id: str, user_role: str, scan_type: str = "manual"):` объявляет метод записи старта скана. Параметры включают ID, роль пользователя и тип скана.
+L295: Докстринг поясняет, что метод записывает событие старта скана.
+L296: `with self._lock:` блокирует доступ для потокобезопасного обновления метрик.
+L297: `self.metrics['scans_total'].labels(...).inc()` увеличивает счётчик сканов с меткой `started` и ролью пользователя.
+L298: Пустая строка отделяет следующий метод.
+L299: `def record_scan_complete(...):` объявляет метод записи завершения скана и метрик его длительности/файлов.
+L300: Продолжение сигнатуры с параметрами `findings_count`, `user_role`, `scan_type` и переносом строки для читаемости.
+L301: Докстринг поясняет, что метод фиксирует завершение скана.
+L302: `with self._lock:` потокобезопасное обновление метрик.
+L303: `self.metrics['scans_total'].labels(...).inc()` увеличивает счётчик завершённых сканов.
+L304: `self.metrics['scan_duration'].labels(...).observe(duration)` записывает длительность скана в гистограмму.
+L305: `self.metrics['scan_files_processed'].labels(...).observe(files_processed)` записывает число обработанных файлов.
+L306: Пустая строка отделяет следующий метод.
+L307: `def record_scan_error(...):` объявляет метод записи ошибки скана.
+L308: Докстринг поясняет, что это событие ошибки скана.
+L309: `with self._lock:` блокировка для потокобезопасного обновления.
+L310: `self.metrics['scans_total'].labels(...).inc()` увеличивает счётчик сканов со статусом `failed`.
+L311: Пустая строка отделяет следующий метод.
+L312: `def record_finding(self, severity: str, rule_type: str):` объявляет метод регистрации уязвимости.
+L313: Докстринг поясняет, что метод записывает находку.
+L314: `with self._lock:` потокобезопасное обновление.
+L315: `self.metrics['scan_findings_total'].labels(...).inc()` увеличивает счётчик находок по серьёзности и типу правила.
+L316: Пустая строка отделяет следующий метод.
+L317: `def record_user_login(self, status: str):` объявляет метод записи события логина пользователя.
+L318: Докстринг поясняет, что это регистрация логина.
+L319: `with self._lock:` блокировка для потокобезопасного обновления.
+L320: `self.metrics['user_logins_total'].labels(status=status).inc()` увеличивает счётчик логинов по статусу.
+L321: Пустая строка отделяет следующий метод.
+L322: `def set_active_users(self, count: int):` объявляет метод установки числа активных пользователей.
+L323: Докстринг поясняет, что метод задаёт количество активных пользователей.
+L324: `with self._lock:` потокобезопасное обновление.
+L325: `self.metrics['active_users'].set(count)` устанавливает значение gauge активных пользователей.
+L326: Пустая строка отделяет следующий метод.
+L327: `def record_api_request(self, method: str, endpoint: str, status_code: int, duration: float):` объявляет метод записи API‑запроса.
+L328: Докстринг поясняет, что метод записывает API‑запрос.
+L329: `with self._lock:` потокобезопасный блок.
+L330: `self.metrics['api_requests_total'].labels(` начинает запись счётчика API‑запросов с метками.
+L331: `method=method,` метка HTTP‑метода.
+L332: `endpoint=endpoint,` метка эндпоинта.
+L333: `status_code=str(status_code)` метка статуса ответа, приведённого к строке.
+L334: `).inc()` увеличивает счётчик.
+L335: `self.metrics['api_request_duration'].labels(` начинает запись длительности API‑запроса.
+L336: `method=method,` метка метода.
+L337: `endpoint=endpoint` метка эндпоинта.
+L338: `).observe(duration)` записывает длительность в гистограмму.
+L339: Пустая строка отделяет следующий метод.
+L340: `def record_realtime_file_change(self, change_type: str):` объявляет метод записи изменения файлов в realtime‑сканере.
+L341: Докстринг поясняет, что это событие изменения файла.
+L342: `with self._lock:` потокобезопасное обновление.
+L343: `self.metrics['realtime_file_changes_total'].labels(change_type=change_type).inc()` увеличивает счётчик изменений файлов по типу.
+L344: Пустая строка отделяет следующий метод.
+L345: `def record_realtime_scan_triggered(self):` объявляет метод записи запуска realtime‑скана.
+L346: Докстринг поясняет, что это событие запуска скана.
+L347: `with self._lock:` потокобезопасный блок.
+L348: `self.metrics['realtime_scans_triggered'].inc()` увеличивает счётчик триггеров сканов.
+L349: Пустая строка отделяет следующий метод.
+L350: `def set_realtime_files_watched(self, count: int):` объявляет метод установки числа отслеживаемых файлов.
+L351: Докстринг поясняет, что метод задаёт количество отслеживаемых файлов.
+L352: `with self._lock:` потокобезопасное обновление.
+L353: `self.metrics['realtime_files_watched'].set(count)` устанавливает gauge с количеством файлов.
+L354: Пустая строка отделяет следующий метод.
+L355: `def record_webhook_request(self, webhook_id: str, status: str, duration: float):` объявляет метод записи webhook‑запроса.
+L356: Докстринг поясняет, что метод регистрирует webhook‑запрос.
+L357: `with self._lock:` потокобезопасный блок.
+L358: `self.metrics['webhook_requests_total'].labels(` начинает запись счётчика webhook‑запросов.
+L359: `webhook_id=webhook_id,` метка идентификатора webhook.
+L360: `status=status` метка статуса запроса.
+L361: `).inc()` увеличивает счётчик.
+L362: `self.metrics['webhook_request_duration'].labels(` начинает запись длительности webhook.
+L363: `webhook_id=webhook_id` метка идентификатора.
+L364: `).observe(duration)` записывает длительность.
+L365: Пустая строка отделяет следующий метод.
+L366: `def record_error(self, error_type: str, severity: str):` объявляет метод записи ошибки.
+L367: Докстринг поясняет, что это событие ошибки.
+L368: `with self._lock:` потокобезопасный блок.
+L369: `self.metrics['errors_total'].labels(error_type=error_type, severity=severity).inc()` увеличивает счётчик ошибок.
+L370: Пустая строка отделяет следующий метод.
+L371: `def record_ai_request(self, model: str, status: str, duration: float):` объявляет метод записи AI‑запроса.
+L372: Докстринг поясняет, что это запись AI‑запроса.
+L373: `with self._lock:` потокобезопасный блок.
+L374: `self.metrics['ai_requests_total'].labels(model=model, status=status).inc()` увеличивает счётчик AI‑запросов.
+L375: `self.metrics['ai_request_duration'].labels(model=model).observe(duration)` записывает длительность AI‑запроса.
+L376: Пустая строка отделяет следующий метод.
+L377: `def record_cache_hit(self, cache_type: str):` объявляет метод записи попадания в кеш.
+L378: Докстринг поясняет, что это событие cache hit.
+L379: `with self._lock:` потокобезопасный блок.
+L380: `self.metrics['cache_hits_total'].labels(cache_type=cache_type).inc()` увеличивает счётчик попаданий.
+L381: Пустая строка отделяет следующий метод.
+L382: `def record_cache_miss(self, cache_type: str):` объявляет метод записи промаха кеша.
+L383: Докстринг поясняет, что это событие cache miss.
+L384: `with self._lock:` потокобезопасный блок.
+L385: `self.metrics['cache_misses_total'].labels(cache_type=cache_type).inc()` увеличивает счётчик промахов.
+L386: Пустая строка отделяет следующий метод.
+L387: `def set_cache_size(self, cache_type: str, size: int):` объявляет метод установки размера кеша.
+L388: Докстринг поясняет, что метод задаёт размер кеша.
+L389: `with self._lock:` потокобезопасный блок.
+L390: `self.metrics['cache_size'].labels(cache_type=cache_type).set(size)` устанавливает gauge размера кеша.
+L391: Пустая строка отделяет следующий метод.
+L392: `def get_metrics(self) -> bytes:` объявляет метод получения метрик в текстовом формате Prometheus.
+L393: Докстринг поясняет, что возвращается текстовый формат метрик.
+L394: `return generate_latest(self.registry)` генерирует и возвращает байты метрик из реестра.
+L395: Пустая строка отделяет следующий метод.
+L396: `def get_metrics_json(self) -> Dict[str, Any]:` объявляет метод получения метрик в JSON‑виде для API.
+L397: Докстринг поясняет, что возвращается JSON‑формат метрик.
+L398: `metrics_data = {}` инициализирует словарь для результатов.
+L399: Пустая строка отделяет инициализацию от блока с lock.
+L400: `with self._lock:` обеспечивает потокобезопасный доступ к метрикам.
+L401: `for name, metric in self.metrics.items():` перебирает все метрики.
+L402: `try:` начинает блок, чтобы ошибки одной метрики не ломали общий экспорт.
+L403: Комментарий уточняет, что JSON‑представление упрощено.
+L404: Комментарий подчёркивает, что в полноценной реализации следовало бы парсить Prometheus‑текст.
+L405: `metrics_data[name] = {` начинает формирование JSON‑объекта для метрики.
+L406: `'name': name,` сохраняет имя метрики.
+L407: `'type': type(metric).__name__,` записывает класс метрики (Counter/Gauge/Histogram и т.д.).
+L408: `'description': getattr(metric, '_name', ''),` пытается извлечь имя/описание из объекта метрики.
+L409: `}` завершает словарь метрики.
+L410: `except Exception as e:` ловит ошибки при обработке конкретной метрики.
+L411: `self.logger.log_event(` начинает логирование ошибки экспорта.
+L412: `LogLevel.ERROR,` уровень ошибки.
+L413: `EventType.SYSTEM_ERROR,` тип события.
+L414: `f"Error getting metric {name}: {str(e)}",` сообщение об ошибке с именем метрики.
+L415: `error_code="METRIC_EXPORT_ERROR"` код ошибки для логов.
+L416: `)` завершает логирование.
+L417: Пустая строка отделяет блок log_event от выхода.
+L418: `return metrics_data` возвращает собранные данные метрик.
+L419: Пустая строка отделяет следующий метод.
+L420: `def start_metrics_server(self, port: int = 9090):` объявляет метод запуска HTTP‑сервера метрик.
+L421: Докстринг поясняет назначение метода.
+L422: `if not PROMETHEUS_AVAILABLE:` проверяет, доступна ли библиотека Prometheus.
+L423: `self.logger.log_event(` логирует предупреждение о недоступности Prometheus.
+L424: `LogLevel.WARNING,` уровень предупреждения.
+L425: `EventType.SYSTEM_ERROR,` тип события (системная ошибка/предупреждение).
+L426: Сообщение говорит, что сервер не будет запущен.
+L427: `error_code="PROMETHEUS_UNAVAILABLE"` код ошибки для логов.
+L428: `)` завершает вызов логирования.
+L429: `return False` возвращает признак неуспешного старта.
+L430: Пустая строка отделяет условный блок от попытки старта сервера.
+L431: `try:` начинает попытку запуска HTTP‑сервера.
+L432: `start_http_server(port, registry=self.registry)` запускает сервер на заданном порту с указанным реестром.
+L433: `self.logger.log_event(` логирует успешный запуск.
+L434: `LogLevel.INFO,` уровень информационного события.
+L435: `EventType.SYSTEM_STARTUP,` тип события запуска системы.
+L436: Сообщение указывает, что сервер метрик запущен и на каком порту.
+L437: `metadata={'port': port}` добавляет порт в метаданные лога.
+L438: `)` завершает логирование.
+L439: `return True` возвращает признак успешного запуска.
+L440: `except Exception as e:` перехватывает ошибки запуска сервера.
+L441: `self.logger.log_event(` логирует ошибку старта.
+L442: `LogLevel.ERROR,` уровень ошибки.
+L443: `EventType.SYSTEM_ERROR,` тип события.
+L444: Сообщение фиксирует текст ошибки.
+L445: `error_code="METRICS_SERVER_ERROR"` код ошибки.
+L446: `)` завершает логирование.
+L447: `return False` возвращает признак неуспешного запуска.
+L448: Пустая строка отделяет метод запуска от метода остановки.
+L449: `def stop(self):` объявляет метод остановки коллектора метрик.
+L450: Докстринг поясняет, что метод останавливает сборщик.
+L451: `self._running = False` сбрасывает флаг, чтобы остановить цикл в фоновом потоке.
+L452: `if self._collection_thread.is_alive():` проверяет, жив ли поток сборки.
+L453: `self._collection_thread.join(timeout=5)` ожидает завершения потока до 5 секунд.
+L454: Пустая строка отделяет конец класса от глобальных объявлений.
+L455: Пустая строка — визуальный разделитель перед глобальным экземпляром.
+L456: Комментарий «Global instance» обозначает создание глобального экземпляра метрик.
+L457: `prometheus_metrics = PrometheusMetrics()` создаёт глобальный экземпляр класса метрик при импорте модуля.
+L458: Пустая строка отделяет глобальный объект от функции доступа.
+L459: Пустая строка добавляет визуальный разрыв перед функцией.
+L460: `def get_prometheus_metrics() -> PrometheusMetrics:` объявляет функцию получения глобального экземпляра.
+L461: Докстринг поясняет, что функция возвращает глобальный объект метрик.
+L462: `return prometheus_metrics` возвращает глобальный экземпляр.

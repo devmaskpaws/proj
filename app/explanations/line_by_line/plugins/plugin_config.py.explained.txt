@@ -1,0 +1,249 @@
+plugins/plugin_config.py — построчное объяснение (максимально подробно, русский)
+
+Код файла (полный):
+```python
+"""
+Plugin configuration file for SAST Scanner.
+
+This file defines the configuration for all available plugins.
+"""
+
+PLUGIN_CONFIG = {
+    "plugin_directories": [
+        "plugins/examples",
+        "plugins/custom",
+        "plugins/third_party"
+    ],
+    
+    "default_plugins": {
+        "vulnerability_detectors": [
+            "sql_injection_detector",
+            "docker_config_detector",
+            "kubernetes_config_detector",
+            "terraform_config_detector"
+        ],
+        "custom_rules": [
+            "custom_security_rules"
+        ],
+        "export_plugins": [
+            "xml_export"
+        ],
+        "notification_plugins": [],
+        "integration_plugins": []
+    },
+    
+    "plugin_configurations": {
+        "sql_injection_detector": {
+            "severity_threshold": "HIGH",
+            "enable_pattern_matching": True
+        },
+        
+        "docker_config_detector": {
+            "severity_threshold": "MEDIUM",
+            "check_outdated_images": True,
+            "check_root_user": True,
+            "check_exposed_ports": True,
+            "check_hardcoded_secrets": True
+        },
+        
+        "kubernetes_config_detector": {
+            "severity_threshold": "MEDIUM",
+            "check_privileged_containers": True,
+            "check_host_network": True,
+            "check_resource_limits": True,
+            "check_security_contexts": True
+        },
+        
+        "terraform_config_detector": {
+            "severity_threshold": "MEDIUM",
+            "check_public_resources": True,
+            "check_hardcoded_secrets": True,
+            "check_security_groups": True,
+            "check_encryption": True
+        },
+        
+        "custom_security_rules": {
+            "enable_hardcoded_secrets": True,
+            "enable_deprecated_functions": True,
+            "enable_weak_crypto": True
+        },
+        
+        "xml_export": {
+            "include_code_snippets": True,
+            "include_metadata": True,
+            "indent_output": True
+        },
+        
+        "webhook_notification": {
+            "webhook_url": "https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK",
+            "headers": {
+                "Content-Type": "application/json"
+            },
+            "timeout": 30,
+            "retry_attempts": 3
+        },
+        
+        "jira_integration": {
+            "jira_url": "https://yourcompany.atlassian.net",
+            "username": "your-email@company.com",
+            "api_token": "your-api-token",
+            "project_key": "SEC",
+            "issue_type": "Bug",
+            "priority_mapping": {
+                "CRITICAL": "Highest",
+                "HIGH": "High",
+                "MEDIUM": "Medium",
+                "LOW": "Low"
+            },
+            "auto_create_issues": False
+        }
+    },
+    
+    "plugin_loading": {
+        "auto_load_defaults": True,
+        "load_on_startup": True,
+        "reload_on_change": False,
+        "validate_dependencies": True
+    },
+    
+    "plugin_security": {
+        "sandbox_mode": True,
+        "allowed_imports": [
+            "requests",
+            "json",
+            "xml.etree.ElementTree",
+            "re",
+            "datetime"
+        ],
+        "restricted_functions": [
+            "exec",
+            "eval",
+            "open",
+            "file"
+        ]
+    }
+}
+```
+
+Построчное объяснение (максимально подробно):
+L1: `"""` открывает многострочный строковый литерал (докстринг) в начале файла, который описывает назначение модуля.
+L2: `Plugin configuration file for SAST Scanner.` поясняет, что это конфигурация для плагинов сканера безопасности.
+L3: Пустая строка в докстринге отделяет заголовок от пояснительного предложения.
+L4: `This file defines the configuration for all available plugins.` уточняет, что здесь перечислены все поддерживаемые плагины и их настройки.
+L5: `"""` закрывает докстринг, обеспечивая документацию на уровне модуля.
+L6: Пустая строка отделяет докстринг от определения словаря конфигурации.
+L7: `PLUGIN_CONFIG = {` начинает глобальный словарь, содержащий конфигурацию плагинов; он доступен по имени из других модулей.
+L8: `    "plugin_directories": [` определяет ключ `plugin_directories`, содержимое которого указывает, где искать плагины на файловой системе.
+L9: `        "plugins/examples",` добавляет путь к демонстрационным плагинам, которые поставляются в репозитории.
+L10: `        "plugins/custom",` разрешает загружать пользовательские плагины из проекта.
+L11: `        "plugins/third_party"` разрешает подключать сторонние плагины, размещённые в специальной папке.
+L12: `    ],` завершается список директорий плагинов.
+L13: `    ` пустая строка в теле словаря улучшает читаемость между логическими блоками.
+L14: `    "default_plugins": {` начинается секция, определяющая набор плагинов, активных по умолчанию.
+L15: `        "vulnerability_detectors": [` перечисляет детекторы уязвимостей, которые включаются в сканирование по умолчанию.
+L16: `            "sql_injection_detector",` активирует детектор SQL-инъекций.
+L17: `            "docker_config_detector",` включает детектор конфигураций Docker.
+L18: `            "kubernetes_config_detector",` активирует проверку Kubernetes-манифестов.
+L19: `            "terraform_config_detector"` включает детектор Terraform-конфигураций.
+L20: `        ],` завершает список детекторов уязвимостей.
+L21: `        "custom_rules": [` начинает список плагинов с пользовательскими правилами.
+L22: `            "custom_security_rules"` подключает файл с самописными правилами безопасности.
+L23: `        ],` завершает список кастомных правил.
+L24: `        "export_plugins": [` открывает список плагинов-экспортёров.
+L25: `            "xml_export"` указывает, что по умолчанию включается экспорт результатов в XML.
+L26: `        ],` завершает блок экспортных плагинов.
+L27: `        "notification_plugins": [],` оставляет раздел уведомлений пустым, пока ни один плагин не активирован.
+L28: `        "integration_plugins": []` аналогично задаёт пустой список интеграций.
+L29: `    },` закрывает секцию `default_plugins`.
+L30: `    ` пустая строка отделяет секцию от следующей части конфигурации.
+L31: `    "plugin_configurations": {` начинает детализированные настройки для каждого плагина.
+L32: `        "sql_injection_detector": {` открывает блок настроек для детектора SQL-инъекций.
+L33: `            "severity_threshold": "HIGH",` устанавливает порог серьёзности на `HIGH`, чтобы отсекать менее критичные находки.
+L34: `            "enable_pattern_matching": True` включает дополнительное сопоставление шаблонов для поиска SQL.
+L35: `        },` закрывает настройки SQL-детектора.
+L36: `        ` пустая строка добавляет отступ между группами настроек.
+L37: `        "docker_config_detector": {` открывает настройки для Docker-детектора.
+L38: `            "severity_threshold": "MEDIUM",` даёт средний порог серьёзности, отражающий разнообразие проблем в Docker.
+L39: `            "check_outdated_images": True,` включает проверку устаревших образов контейнеров.
+L40: `            "check_root_user": True,` включает проверку запуска контейнера от root-пользователя.
+L41: `            "check_exposed_ports": True,` проверяет явно открытые порты.
+L42: `            "check_hardcoded_secrets": True` ищет жёстко заданные секреты в Docker-файлах.
+L43: `        },` закрывает блок настроек Docker-детектора.
+L44: `        ` пустая строка оставляет визуальный отступ.
+L45: `        "kubernetes_config_detector": {` начинает настройки Kubernetes-детектора.
+L46: `            "severity_threshold": "MEDIUM",` задаёт средний порог серьёзности для таких конфигураций.
+L47: `            "check_privileged_containers": True,` контролирует, запуск контейнеров с привилегиями запрещён.
+L48: `            "check_host_network": True,` проверяет использование hostNetwork, что увеличивает риски.
+L49: `            "check_resource_limits": True,` требует явного задания лимитов ресурсов.
+L50: `            "check_security_contexts": True` проверяет раздел `securityContext` на безопасность.
+L51: `        },` закрывает блок настроек Kubernetes-детектора.
+L52: `        ` пустая строка отделяет секции.
+L53: `        "terraform_config_detector": {` начинает настройки для Terraform-детектора.
+L54: `            "severity_threshold": "MEDIUM",` средний порог для Terraform-ресурсов.
+L55: `            "check_public_resources": True,` проверяет публично доступные ресурсы.
+L56: `            "check_hardcoded_secrets": True,` ищет секреты, прописанные в коде.
+L57: `            "check_security_groups": True,` проверяет группы безопасности на правила.
+L58: `            "check_encryption": True` удостоверяется, что ресурсы зашифрованы.
+L59: `        },` завершает настройки Terraform-детектора.
+L60: `        ` пустая строка перед следующей группой.
+L61: `        "custom_security_rules": {` начинается конфигурация для пользовательских правил.
+L62: `            "enable_hardcoded_secrets": True,` включает проверку хранения секретов в коде.
+L63: `            "enable_deprecated_functions": True,` включается поиск устаревших вызовов.
+L64: `            "enable_weak_crypto": True` позволяет находить слабые криптографические алгоритмы.
+L65: `        },` закрывает блок кастомных правил.
+L66: `        ` пустая строка для читаемости.
+L67: `        "xml_export": {` начинает настройки плагина экспорта в XML.
+L68: `            "include_code_snippets": True,` разрешает включать фрагменты кода вместе с находками.
+L69: `            "include_metadata": True,` добавляет метаданные об анализируемом файле.
+L70: `            "indent_output": True` форматирует XML с отступами для читаемости.
+L71: `        },` завершает настройки XML-экспорта.
+L72: `        ` пустая строка перед следующими конфигурациями.
+L73: `        "webhook_notification": {` начинается блок настроек Slack-уведомлений.
+L74: `            "webhook_url": "https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK",` задаёт URL для отправки POST-запросов в Slack.
+L75: `            "headers": {` открывает блок заголовков HTTP.
+L76: `                "Content-Type": "application/json"` устанавливает тип контента как JSON.
+L77: `            },` закрывает блок заголовков.
+L78: `            "timeout": 30,` указывает таймаут HTTP-запроса в секундах.
+L79: `            "retry_attempts": 3` даёт число повторов при неудаче.
+L80: `        },` завершает настройки webhook-уведомлений.
+L81: `        ` пустая строка отделяет блоки.
+L82: `        "jira_integration": {` начинает настройки интеграции с Jira.
+L83: `            "jira_url": "https://yourcompany.atlassian.net",` задаёт базовый URL Jira-инстанса.
+L84: `            "username": "your-email@company.com",` указывает логин пользователя.
+L85: `            "api_token": "your-api-token",` задаёт API-токен для аутентификации.
+L86: `            "project_key": "SEC",` указывает ключ проекта Jira.
+L87: `            "issue_type": "Bug",` определяет тип создаваемых задач.
+L88: `            "priority_mapping": {` открывает карту соответствия приоритетов между SAST и Jira.
+L89: `                "CRITICAL": "Highest",` сопоставляет критичный уровень с `Highest`.
+L90: `                "HIGH": "High",` сопоставляет высокий уровень с `High`.
+L91: `                "MEDIUM": "Medium",` сопоставляет средний уровень с `Medium`.
+L92: `                "LOW": "Low"` сопоставляет низкий уровень с `Low`.
+L93: `            },` закрывает блок маппинга приоритетов.
+L94: `            "auto_create_issues": False` отключает автоматическое создание задач Jira.
+L95: `        }` закрывает настройки интеграции с Jira (без запятой — последний элемент в разделе).
+L96: `    },` завершает блок `plugin_configurations`.
+L97: `    ` пустая строка отделяет секции.
+L98: `    "plugin_loading": {` задаёт параметры загрузки плагинов.
+L99: `        "auto_load_defaults": True,` включает автоматическую загрузку дефолтных плагинов.
+L100: `        "load_on_startup": True,` загружает плагины при старте приложения.
+L101: `        "reload_on_change": False,` запрещает динамическую перезагрузку при изменении файлов.
+L102: `        "validate_dependencies": True` проверяет зависимости плагинов перед загрузкой.
+L103: `    },` завершает блок загрузки.
+L104: `    ` пустая строка отделяет строгую безопасность плагинов.
+L105: `    "plugin_security": {` настраивает изолированную среду для плагинов.
+L106: `        "sandbox_mode": True,` включает режим песочницы, ограничивающий возможности плагинов.
+L107: `        "allowed_imports": [` начинает список импортов, разрешённых плагинам.
+L108: `            "requests",` позволяет использовать библиотеку `requests` для сетевых вызовов.
+L109: `            "json",` разрешает работу с JSON.
+L110: `            "xml.etree.ElementTree",` разрешает парсинг XML через ElementTree.
+L111: `            "re",` разрешает использовать регулярные выражения.
+L112: `            "datetime"` разрешает стандартные операции со временем/датой.
+L113: `        ],` завершает список разрешённых импортов.
+L114: `        "restricted_functions": [` начинает список опасных функций, которые запрещены.
+L115: `            "exec",` предотвращает выполнение произвольных строк как кода.
+L116: `            "eval",` запрещает вычисление выражений на лету.
+L117: `            "open",` блокирует прямой доступ к файловой системе.
+L118: `            "file"` (в Py2) дополнительно ограничивает работу с файлами.
+L119: `        ]` закрывает список запрещённых функций.
+L120: `    }` завершает секцию безопасности плагинов.
+L121: `}` закрывает глобальный словарь `PLUGIN_CONFIG`.

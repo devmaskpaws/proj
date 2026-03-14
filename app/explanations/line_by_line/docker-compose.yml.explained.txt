@@ -1,0 +1,59 @@
+docker-compose.yml line-by-line
+L1: Start services section.
+L2: Define backend service.
+L3: Begin build configuration.
+L4: Build context set to repo root.
+L5: Use Dockerfile.backend for build.
+L6: Set container name to sast-backend.
+L7: Start ports section.
+L8: Map host 3000 to container 3000.
+L9: Start environment section.
+L10: Set AI provider (default ollama via env fallback).
+L11: Set AI model.
+L12: Set AI API key.
+L13: Set AI base URL.
+L14: Set AI explain mode.
+L15: Set AI explain batch size.
+L16: Set AI explain max tokens.
+L17: Set AI max concurrency.
+L18: Set AI max retries.
+L19: Set AI retry backoff seconds.
+L20: Set AI rate limit cooldown.
+L21: Enable/disable AI postprocess.
+L22: Set AI postprocess delay.
+L23: Set AI postprocess retries.
+L24: Enforce strict AI vulnerability types.
+L25: Enable AI detector.
+L26: Enable AI config scanning.
+L27: Set Ollama model.
+L28: Set Ollama base URL (host.docker.internal).
+L29: Set rules directory inside container.
+L30: Set jobs/parallelism.
+L31: Start volumes section.
+L32: Mount data directory for persistent caches.
+L33: Mount backend source as read-only.
+L34: Comment for realtime scan mounts.
+L35: Comment describing example project mount.
+L36: Mount a host project directory into container as read-only.
+L37: Comment for optional projects mount.
+L38: Commented example of projects mount.
+L39: Set restart policy unless-stopped.
+L40: Start healthcheck section.
+L41: Healthcheck command to call /api/health.
+L42: Healthcheck interval.
+L43: Healthcheck timeout.
+L44: Healthcheck retries.
+L45: Start extra_hosts section.
+L46: Map host.docker.internal to host gateway.
+L47: Blank line separating services.
+L48: Define ollama service.
+L49: Use latest ollama image.
+L50: Enable service only with ollama profile.
+L51: Start ports section for ollama.
+L52: Map host 11434 to container 11434.
+L53: Start volumes section for ollama.
+L54: Persist ollama data in named volume.
+L55: Set restart policy.
+L56: Blank line.
+L57: Start volumes declaration.
+L58: Declare ollama_data volume.

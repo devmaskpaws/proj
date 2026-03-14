@@ -1,0 +1,62 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: sast-backend
+    ports:
+      - "3000:3000"
+    environment:
+      - SAST_AI_PROVIDER=${SAST_AI_PROVIDER:-ollama}
+      - SAST_AI_MODEL=${SAST_AI_MODEL:-}
+      - SAST_AI_API_KEY=${SAST_AI_API_KEY:-}
+      - SAST_AI_BASE_URL=${SAST_AI_BASE_URL:-}
+      - SAST_AI_EXPLAIN_MODE=${SAST_AI_EXPLAIN_MODE:-batch}
+      - SAST_AI_EXPLAIN_BATCH_SIZE=${SAST_AI_EXPLAIN_BATCH_SIZE:-10}
+      - SAST_AI_EXPLAIN_MAX_TOKENS=${SAST_AI_EXPLAIN_MAX_TOKENS:-1500}
+      - SAST_AI_MAX_CONCURRENCY=${SAST_AI_MAX_CONCURRENCY:-1}
+      - SAST_AI_REQUEST_TIMEOUT=${SAST_AI_REQUEST_TIMEOUT:-30}
+      - SAST_AI_OLLAMA_THINK=${SAST_AI_OLLAMA_THINK:-false}
+      - SAST_AI_OLLAMA_REQUEST_TIMEOUT=${SAST_AI_OLLAMA_REQUEST_TIMEOUT:-}
+      - SAST_AI_MAX_CODE_CHARS=${SAST_AI_MAX_CODE_CHARS:-2000}
+      - SAST_AI_MAX_RETRIES=${SAST_AI_MAX_RETRIES:-3}
+      - SAST_AI_RETRY_BACKOFF_SECONDS=${SAST_AI_RETRY_BACKOFF_SECONDS:-1.0}
+      - SAST_AI_RATE_LIMIT_COOLDOWN_SECONDS=${SAST_AI_RATE_LIMIT_COOLDOWN_SECONDS:-60}
+      - SAST_AI_POSTPROCESS_ENABLED=${SAST_AI_POSTPROCESS_ENABLED:-false}
+      - SAST_AI_POSTPROCESS_DELAY_SECONDS=${SAST_AI_POSTPROCESS_DELAY_SECONDS:-60}
+      - SAST_AI_POSTPROCESS_RETRIES=${SAST_AI_POSTPROCESS_RETRIES:-2}
+      - SAST_AI_STRICT_TYPES=${SAST_AI_STRICT_TYPES:-true}
+      - SAST_AI_DETECTOR_ENABLED=${SAST_AI_DETECTOR_ENABLED:-true}
+      - SAST_AI_CONFIG_SCAN_ENABLED=${SAST_AI_CONFIG_SCAN_ENABLED:-true}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - SAST_RULES_DIR=/app/tools
+      - SAST_ALLOWED_ORIGINS=${SAST_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      - SAST_JOBS=${SAST_JOBS:-4}
+      - LOG_LEVEL=debug
+      - SAST_LOG_LEVEL=debug
+    volumes:
+      - ./sast_yaml_rules/data:/app/data
+      - ./sast_yaml_rules:/app/sast_yaml_rules:ro
+      # Portable mount for self-hosted real-time scanning. Override SAST_PROJECTS_PATH in `.env`.
+      - ${SAST_PROJECTS_PATH:-./projects}:/app/projects:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  ollama_data:

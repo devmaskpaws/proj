@@ -1,0 +1,10 @@
+grafana/provisioning/datasources/prometheus.yml line-by-line
+L1: Grafana provisioning API version.
+L2: Blank line.
+L3: Start datasources list.
+L4: Datasource name 'Prometheus'.
+L5: Datasource type prometheus.
+L6: Access mode proxy (Grafana server proxies requests).
+L7: URL for Prometheus service.
+L8: Mark as default datasource.
+L9: Allow editing in UI.

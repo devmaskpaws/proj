@@ -1,0 +1,8 @@
+pyproject.toml line-by-line
+L1: Begin build-system section for PEP 517/518 configuration.
+L2: Declare build-time dependency on setuptools (minimum version 61.0).
+L3: Use setuptools.build_meta as the build backend.
+L4: Blank line separating sections.
+L5: Begin pytest configuration section.
+L6: Add project root to Python path for tests.
+L7: Add pytest default option for quiet output.
